@@ -191,7 +191,8 @@ async def show_source_chats(event, page: int = 0, dialogs=None):
                          [Button.inline("◄ Back", b"menu:back")]]
             )
             return
-        await event.edit(*_chat_page_view(chats, page))
+        text, rows = _chat_page_view(chats, page)
+        await event.edit(text, buttons=rows)          # keyword-only, like Telethon
         return
 
     if dialogs is None:
@@ -212,7 +213,8 @@ async def show_source_chats(event, page: int = 0, dialogs=None):
             buttons=[[Button.inline("◄ Back", b"menu:back")]]
         )
         return
-    await event.edit(*_chat_page_view(chats, page))
+    text, rows = _chat_page_view(chats, page)
+    await event.edit(text, buttons=rows)              # keyword-only, like Telethon
 
 
 def _chat_page_view(chats, page):

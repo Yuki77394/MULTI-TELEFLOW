@@ -112,4 +112,8 @@ def register(bot_client):
             await welcome_unregistered(event)
             return
         from saas.dashboard_helpers import tenant_welcome
-        await event.respond(*await tenant_welcome(event, ctx))
+        text, rows = await tenant_welcome(event, ctx)
+        # buttons MUST be a keyword argument: Message.respond() forwards its
+        # positional arguments to AssistantClient.send_message(), where
+        # `buttons` is keyword-only (passing it positionally raises TypeError).
+        await event.respond(text, buttons=rows)

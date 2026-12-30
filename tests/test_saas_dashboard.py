@@ -34,7 +34,7 @@ class FakeBotMessage:
         self.client = client
         self.responses = []
 
-    async def respond(self, text=None, buttons=None, **kw):
+    async def respond(self, text=None, *, buttons=None, **kw):  # keyword-only like Telethon
         self.responses.append((text, buttons))
         m = type("Msg", (), {"id": 1})()
         m.edit = lambda *a, **k: _noop()

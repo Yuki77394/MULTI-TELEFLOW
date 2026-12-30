@@ -13,10 +13,10 @@ class FakeCallbackEvent:
     async def answer(self, text=None, alert=False, **kw):
         self.answers.append((text, alert))
 
-    async def edit(self, text=None, buttons=None, **kw):
+    async def edit(self, text=None, *, buttons=None, **kw):   # keyword-only like Telethon
         self.edits.append((text, buttons))
 
-    async def respond(self, text=None, buttons=None, **kw):
+    async def respond(self, text=None, *, buttons=None, **kw):  # keyword-only like Telethon
         self.responses.append((text, buttons))
         m = type("Msg", (), {"id": 1})()
         m.edit = lambda *a, **k: _coro()
