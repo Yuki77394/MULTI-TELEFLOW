@@ -169,13 +169,16 @@ def _link_desc(mode):
 
 # ─── views (pure) ──────────────────────────────────────────────────────────
 
-def routes_view(rules, page=0, names=None):
+def routes_view(rules, page=0, names=None, sub_line=None):
     names = names or {}
     total = max(1, math.ceil(len(rules) / ROUTES_PER_PAGE))
     page = max(0, min(page, total - 1))
     chunk = rules[page * ROUTES_PER_PAGE:(page + 1) * ROUTES_PER_PAGE]
-    text = [f"◆ **Forwarding Routes** — `{len(rules)}` total", "",
-            "Tap a route to open its settings hub.", ""]
+    text = [f"◆ **Forwarding Routes** — `{len(rules)}` total", ""]
+    if sub_line:
+        text.append(sub_line)
+        text.append("")
+    text += ["Tap a route to open its settings hub.", ""]
     rows = []
     for idx, (s, t, active) in enumerate(chunk, start=page * ROUTES_PER_PAGE + 1):
         text.append(f"{idx}. {'●' if active else '▮▮'} {names.get(s, s)} ➜ {names.get(t, t)}")
@@ -491,7 +494,13 @@ async def h_routes(event, args, ctx=None):
     from core.client import client
     ids = {x for r in rules for x in (r[0], r[1])}
     names = await _names(client, ids)
-    await render(event, *routes_view(rules, page, names))
+    # the Routes screen shows the same subscription state as every other one
+    sub_line = None
+    if ctx is not None and not ctx.legacy and ctx.tenant_id is not None and not ctx.platform_owner:
+        from saas.dashboard_helpers import subscription_line
+        line = await events_loop_to_thread(subscription_line, ctx.tenant_id)
+        sub_line = f"◫ **Subscription:** {line}"
+    await render(event, *routes_view(rules, page, names, sub_line))
 
 
 async def h_route(event, args, ctx=None):

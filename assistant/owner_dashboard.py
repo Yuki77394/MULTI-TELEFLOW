@@ -2,21 +2,30 @@
 assistant/owner_dashboard.py
 ────────────────────────────
 Platform-owner console, dispatched on the ``own:`` callback prefix. Reachable
-ONLY for users with the platform-owner role (config.OWNER_ID's account).
+ONLY for users with the platform-owner role (config.OWNER_ID's account) —
+every callback re-validates the role, so a customer can never open it (the
+customer OWNER CONSOLE button is a deep link to the owner's private chat).
 
-  own:menu                      overview (tenants, routes, system)
+  own:menu                      overview (tenants, routes, system, requests)
   own:tenants                   customer list          → own:tenant:<id> detail
+  own:requests                  pending plan requests (customer + selected plan)
   own:tenant:<id>               subscription mgmt, status, limits, members
-  own:renew:<tid>:<days>        renew a subscription   own:trial:<tid>:<days>
+  own:approve:<tid>             activate the requested plan for its own duration
+  own:reject:<tid>              decline the pending request (state → Rejected)
+  own:renew:<tid>:<days>        renew / activate with a custom duration
+  own:trial:<tid>:<days>        start a trial
+  own:assign:<tid>:<pid>        assign a specific plan for its own duration
   own:tsusp:<tid> / own:tact:<tid>     pause / re-activate a customer account
   own:tcancel:<tid>             cancel subscription
   own:routes                    every route on the platform
   own:logs                      audit trail
   own:users                     user list with block / unblock
 
-Every privileged action writes an audit record. Ordinary customers never see
-this console (the menu button appears only for the platform owner, and every
-own: callback re-validates the role).
+When a subscription is activated (approve / renew / trial / assign) the
+subscription row, the plan, the route limit and the workspace's forwarding
+permissions are all updated together (saas.subscriptions.renew_subscription
+resumes the subscription-suspended routes); the customer's dashboard reflects
+the change immediately. Every privileged action writes an audit record.
 """
 import datetime
 import time
@@ -28,8 +37,11 @@ from core.typography import Button
 
 from saas import auth, store, subscriptions
 from saas.auth import PermissionDenied
-from saas.store import (SUB_PENDING, SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_SUSPENDED, SUB_CANCELLED,
-                        TENANT_ACTIVE, TENANT_SUSPENDED, TENANT_DISABLED, USER_ACTIVE, USER_BLOCKED)
+from saas.plan_catalog import duration_days
+from saas.store import (SUB_PENDING, SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_REJECTED,
+                        SUB_SUSPENDED, SUB_CANCELLED,
+                        TENANT_ACTIVE, TENANT_SUSPENDED, TENANT_DISABLED,
+                        USER_ACTIVE, USER_BLOCKED)
 from saas.dashboard_helpers import SUB_STATES, fmt_period, available_plans
 
 PREFIX = "own:"
@@ -55,13 +67,15 @@ def menu_view(stats):
         f"▣ **Tenants:** {t['tenants']} ({t['tenants_active']} active)",
         f"▣ **Users:** {t['users']} ({t['users_blocked']} blocked)",
         f"▣ **Routes:** {t['routes']} ({t['routes_active']} forwarding)",
-        f"◫ **Subscriptions:** {t['subs_active']} active · {t['subs_expired']} expired",
+        f"◫ **Subscriptions:** {t['subs_active']} active · {t['subs_expired']} expired"
+        f" · ◔ {t['subs_pending']} pending requests",
         "",
         f"⊙ **Uptime:** `{t['uptime']}` · **DB:** `{t['db']}`",
     ]
     rows = [
-        [_b("☰ All Customers", "tenants"), _b("❐ All Routes", "routes")],
-        [_b("❱ Recent Logs", "logs"), _b("♙ Users", "users")],
+        [_b("☰ All Customers", "tenants"), _b("✉ Requests", "requests")],
+        [_b("❐ All Routes", "routes"), _b("❱ Recent Logs", "logs")],
+        [_b("♙ Users", "users")],
         [Button.inline("◄ Main Menu", b"menu:back")],
     ]
     return "\n".join(lines), rows
@@ -76,7 +90,8 @@ def tenants_view(tenants, page=0):
     icons = {TENANT_ACTIVE: "●", TENANT_SUSPENDED: "▮▮", TENANT_DISABLED: "⊘"}
     for t in chunk:
         icon = icons.get(t.get("status"), "•")
-        sub = store.latest_subscription(t["id"])
+        # an active subscription outranks a newer renewal request in the list
+        sub = store.get_active_subscription(t["id"]) or store.latest_subscription(t["id"])
         sub_s = SUB_STATES.get(sub.get("status") if sub else None, "—")
         lines.append(f"{icon} `#{t['id']}` {t.get('name', '—')} — {sub_s}")
         rows.append([_b(f"{icon} #{t['id']} {str(t.get('name', '—'))[:28]}", "tenant", t["id"])])
@@ -94,11 +109,36 @@ def tenants_view(tenants, page=0):
     return "\n".join(lines), rows
 
 
-def tenant_view(t, sub, plan, usage, members, plans=None):
+def requests_view(entries):
+    """(text, rows) for ✉ Requests — one row per pending plan request, showing
+    the customer, the workspace and the selected plan with its price."""
+    lines = ["✉ **Subscription Requests**", ""]
+    rows = []
+    if not entries:
+        lines.append("_No pending requests. Customers create them from "
+                     "◫ Subscription → ◆ Subscription Plans._")
+    for t, sub, plan in entries:
+        name = plan.get("name") if plan else "—"
+        price = f" ({plan['price_note']})" if plan and plan.get("price_note") else ""
+        days = duration_days(plan)
+        lines.append(f"◔ `#{t['id']}` {t.get('name', '—')} — {name}{price} · {days}d")
+        rows.append([_b(f"▸ #{t['id']} {str(t.get('name', '—'))[:24]} — {name}",
+                        "tenant", t["id"])])
+    rows.append([Button.inline("◄ Console", b"own:menu")])
+    return "\n".join(lines), rows
+
+
+def tenant_view(t, sub, plan, usage, members, plans=None, pending=None, pending_plan=None):
+    """Customer detail. ``sub`` is the effective subscription (active one if
+    any, else the latest row); ``pending``/``pending_plan`` describe an open
+    plan request (which may also be a renewal on top of an active sub)."""
     if not t:
         return "✗ **Customer not found.**", [[Button.inline("◄ Customers", b"own:tenants")]]
-    sub_s = SUB_STATES.get(sub.get("status") if sub else None, "⊘ None")
+    sub_s = SUB_STATES.get(sub.get("status") if sub else None, "◇ Free")
     entitled = bool(sub) and sub.get("status") in (SUB_TRIAL, SUB_ACTIVE)
+    # the period line is meaningful only while entitled (or just ended)
+    period = f" · {fmt_period(sub)}" if sub and sub.get("status") in (SUB_TRIAL, SUB_ACTIVE,
+                                                                     SUB_EXPIRED) else ""
     status = {TENANT_ACTIVE: "● active", TENANT_SUSPENDED: "▮▮ suspended",
               TENANT_DISABLED: "⊘ disabled"}.get(t.get("status"), t.get("status"))
     member_ids = ", ".join(f"`{m['user_id']}`" for m in members) or "_none_"
@@ -106,26 +146,43 @@ def tenant_view(t, sub, plan, usage, members, plans=None):
         f"☰ **Customer `#{t['id']}`** — {t.get('name', '—')}",
         "",
         f"▣ **Account:** {status}",
-        f"◫ **Subscription:** {sub_s} · {fmt_period(sub)}",
+        f"◫ **Subscription:** {sub_s}{period}",
         f"◈ **Plan:** {plan.get('name') if plan else '—'}"
         + (f" (limit {plan.get('max_routes')} routes)" if plan else ""),
+    ]
+    rows = []
+    if pending:
+        req_name = pending_plan.get("name") if pending_plan else "—"
+        req_price = f" ({pending_plan['price_note']})" if pending_plan and pending_plan.get("price_note") else ""
+        lines.append(f"◈ **Requested Plan:** {req_name}{req_price} · "
+                     f"{duration_days(pending_plan)}d")
+        rows.append([_b(f"▸ Approve — {req_name}", "approve", t["id"]),
+                     _b("⊘ Reject Request", "reject", t["id"])])
+    elif entitled:
+        rows.append([_b("↺ Renew 30d", "renew", t["id"], 30),
+                     _b("◷ Trial 7d", "trial", t["id"], 7)])
+    else:
+        rows.append([_b("▸ Approve 30d", "renew", t["id"], 30),
+                     _b("◷ Trial 7d", "trial", t["id"], 7)])
+    lines += [
         f"◆ **Routes:** {usage['active']} active / {usage['routes']} total"
         + (f" of {usage['limit']}" if usage["limit"] is not None else ""),
         f"♙ **Members:** {member_ids}",
         f"◷ **Created:** {datetime.datetime.fromtimestamp(int(t.get('created_at') or 0)).strftime('%Y-%m-%d')}",
     ]
-    approve = _b("↺ Renew 30d", "renew", t["id"], 30) if entitled \
-        else _b("▸ Approve 30d", "renew", t["id"], 30)
-    rows = [
-        [approve, _b("◷ Trial 7d", "trial", t["id"], 7)],
-        [_b("▮▮ Suspend", "tsusp", t["id"]), _b("▸ Activate", "tact", t["id"])],
-        [_b("⊘ Cancel sub", "tcancel", t["id"])],
-    ]
-    # assign a specific plan (owner-only entitlement management)
+    rows.append([_b("▮▮ Suspend", "tsusp", t["id"]), _b("▸ Activate", "tact", t["id"])])
+    rows.append([_b("⊘ Cancel sub", "tcancel", t["id"])])
+    # assign a specific plan (owner-only entitlement management), two per row
+    assign = []
     for p in (plans if plans is not None else available_plans()):
-        if plan and p["id"] == plan.get("id") and entitled:
+        if plan and p["id"] == plan.get("id") and entitled and not pending:
             continue
-        rows.append([_b(f"◈ Assign {p['name']}", "assign", t["id"], p["id"])])
+        assign.append(_b(f"◈ {p['name']}", "assign", t["id"], p["id"]))
+        if len(assign) == 2:
+            rows.append(assign)
+            assign = []
+    if assign:
+        rows.append(assign)
     rows.append([_b("☰ Customers", "tenants")])
     return "\n".join(lines), rows
 
@@ -184,10 +241,16 @@ def _console_stats():
     import config
     tenants = store.list_tenants()
     subs = []
+    pending = 0
     for t in tenants:
-        s = store.latest_subscription(t["id"])
+        s = store.get_active_subscription(t["id"]) or store.latest_subscription(t["id"])
         if s:
             subs.append(s.get("status"))
+        if s is None:
+            continue
+        latest = store.latest_subscription(t["id"])
+        if latest and latest.get("status") == SUB_PENDING:
+            pending += 1
     users = _all_users()
     return {
         "tenants": len(tenants),
@@ -198,6 +261,7 @@ def _console_stats():
         "routes_active": _db.get_active_route_count_all(),
         "subs_active": sum(1 for s in subs if s in (SUB_TRIAL, SUB_ACTIVE)),
         "subs_expired": sum(1 for s in subs if s == SUB_EXPIRED),
+        "subs_pending": pending,
         "uptime": str(datetime.timedelta(seconds=int(time.time() - config.START_TIME))),
         "db": get_db_status()[0],
     }
@@ -269,26 +333,83 @@ async def _dispatch(event, ctx, action, args):
         tenants = await _to_thread(store.list_tenants)
         await _render(event, *tenants_view(tenants, page))
 
+    elif action == "requests":
+        entries = []
+        for t in await _to_thread(store.list_tenants):
+            latest = await _to_thread(store.latest_subscription, t["id"])
+            if latest and latest.get("status") == SUB_PENDING:
+                plan = await _to_thread(store.get_plan, latest["plan_id"])
+                entries.append((t, latest, plan))
+        await _render(event, *requests_view(entries))
+
     elif action == "tenant":
         tid = int(args[0])
         t = await _to_thread(store.get_tenant, tid)
-        sub = await _to_thread(store.latest_subscription, tid)
+        sub = await _to_thread(store.get_active_subscription, tid) \
+            or await _to_thread(store.latest_subscription, tid)
         plan = await _to_thread(store.get_plan, sub["plan_id"]) if sub else None
         from saas import authz
         usage = await _to_thread(authz.tenant_route_usage, tid)
         members = await _to_thread(store.members_of_tenant, tid)
         plans = await _to_thread(available_plans)
-        await _render(event, *tenant_view(t, sub, plan, usage, members, plans))
+        latest = await _to_thread(store.latest_subscription, tid)
+        pending = latest if latest and latest.get("status") == SUB_PENDING else None
+        pending_plan = await _to_thread(store.get_plan, pending["plan_id"]) if pending else None
+        await _render(event, *tenant_view(t, sub, plan, usage, members, plans,
+                                          pending=pending, pending_plan=pending_plan))
+
+    elif action == "approve":
+        # activate the customer's requested plan for the plan's own duration
+        tid = int(args[0])
+        latest = await _to_thread(store.latest_subscription, tid)
+        if not latest or latest.get("status") != SUB_PENDING:
+            await event.answer("▲ No pending request.", alert=True)
+            return
+        plan = await _to_thread(store.get_plan, latest["plan_id"])
+        days = duration_days(plan)
+        await _to_thread(subscriptions.renew_subscription, tid, days=days,
+                         plan_id=latest["plan_id"], actor_user_id=ctx.telegram_id)
+        plan_name = plan["name"] if plan else "—"
+        from saas import notifier
+        await notifier.notify_tenant(
+            tid, f"✓ **Subscription activated** — plan **{plan_name}** for {days} days.\n"
+                 f"▸ Your routes can now be created and resumed.")
+        await event.answer(f"✓ Activated {plan_name} {days}d")
+        await _dispatch(event, ctx, "tenant", [str(tid)])
+
+    elif action == "reject":
+        # decline the pending request — the customer stays on the Free plan
+        tid = int(args[0])
+        latest = await _to_thread(store.latest_subscription, tid)
+        if not latest or latest.get("status") != SUB_PENDING:
+            await event.answer("▲ No pending request.", alert=True)
+            return
+        plan = await _to_thread(store.get_plan, latest["plan_id"])
+        await _to_thread(subscriptions.reject_request, tid, actor_user_id=ctx.telegram_id)
+        plan_name = plan["name"] if plan else "—"
+        from saas import notifier
+        await notifier.notify_tenant(
+            tid, f"⊘ **Subscription request declined**\n\n"
+                 f"Your request for plan **{plan_name}** was not approved.\n"
+                 "You can choose a different plan in ◫ Subscription or contact "
+                 "the owner for details.")
+        await event.answer("⊘ Request rejected")
+        await _dispatch(event, ctx, "tenant", [str(tid)])
 
     elif action in ("renew", "trial"):
         tid, days = int(args[0]), int(args[1]) if len(args) > 1 else 30
+        status = SUB_TRIAL if action == "trial" else SUB_ACTIVE
         was_active = await _to_thread(store.get_active_subscription, tid) is not None
-        await _to_thread(subscriptions.renew_subscription, tid, days=days,
-                         actor_user_id=ctx.telegram_id)
+        if status == SUB_TRIAL:
+            sub_id = await _to_thread(subscriptions.start_trial, tid, days=days,
+                                     actor_user_id=ctx.telegram_id)
+        else:
+            sub_id = await _to_thread(subscriptions.renew_subscription, tid, days=days,
+                                      actor_user_id=ctx.telegram_id)
         sub = await _to_thread(store.get_active_subscription, tid)
         plan = await _to_thread(store.get_plan, sub["plan_id"]) if sub else None
         plan_name = plan["name"] if plan else "—"
-        verb = "renewed" if was_active else "activated"
+        verb = ("renewed" if was_active else "activated") if status == SUB_ACTIVE else "started (trial)"
         from saas import notifier
         await notifier.notify_tenant(
             tid, f"✓ **Subscription {verb}** — plan **{plan_name}** for {days} days.\n"
@@ -302,13 +423,14 @@ async def _dispatch(event, ctx, action, args):
         if not plan or not plan.get("is_active"):
             await event.answer("✗ Unknown plan", alert=True)
             return
-        await _to_thread(subscriptions.renew_subscription, tid, days=30, plan_id=pid,
+        days = duration_days(plan)                     # the plan's own duration
+        await _to_thread(subscriptions.renew_subscription, tid, days=days, plan_id=pid,
                          actor_user_id=ctx.telegram_id)
         from saas import notifier
         await notifier.notify_tenant(
-            tid, f"✓ **Subscription activated** — plan **{plan['name']}** for 30 days.\n"
+            tid, f"✓ **Subscription activated** — plan **{plan['name']}** for {days} days.\n"
                  f"▸ Your routes can now be created and resumed.")
-        await event.answer(f"✓ Assigned {plan['name']} 30d")
+        await event.answer(f"✓ Assigned {plan['name']} {days}d")
         await _dispatch(event, ctx, "tenant", [str(tid)])
 
     elif action == "tsusp":
@@ -355,8 +477,8 @@ async def _dispatch(event, ctx, action, args):
         await _to_thread(store.update_user_status, uid,
                          USER_BLOCKED if blocked else USER_ACTIVE)
         await _to_thread(store.audit, None, ctx.telegram_id,
-                         "user.blocked" if blocked else "user.unblocked",
-                         "user", uid)
+                        "user.blocked" if blocked else "user.unblocked",
+                        "user", uid)
         auth.invalidate(uid)
         await event.answer("⊘ Blocked" if blocked else "▸ Unblocked")
         await _dispatch(event, ctx, "users", [])

@@ -33,10 +33,11 @@ USER_BLOCKED = "blocked"
 ROLE_OWNER = "owner"               # platform operator
 ROLE_CUSTOMER = "customer"
 
-SUB_PENDING = "pending"          # registered, waiting for the owner to approve/assign a plan
+SUB_PENDING = "pending"          # plan requested by the customer, awaiting the owner
 SUB_TRIAL = "trial"
 SUB_ACTIVE = "active"
 SUB_EXPIRED = "expired"
+SUB_REJECTED = "rejected"         # the owner declined the customer's plan request
 SUB_SUSPENDED = "suspended"        # paused for payment/admin reasons, restorable
 SUB_CANCELLED = "cancelled"
 
@@ -245,6 +246,11 @@ def bootstrap(owner_telegram_id=None, owner_name="TeleFlow Owner"):
     now = _now()
     tenant_id = create_tenant(owner_name + " (platform)", status=TENANT_ACTIVE)
     ensure_default_plans()
+    try:                                        # paid plan catalog (idempotent)
+        from saas.plan_catalog import ensure_catalog_plans
+        ensure_catalog_plans()
+    except Exception as e:
+        logger.warning(f"Plan catalog seeding skipped: {e}")
     if owner_telegram_id:
         upsert_user(int(owner_telegram_id), role=ROLE_OWNER, status=USER_ACTIVE)
         add_membership(int(owner_telegram_id), tenant_id, role="admin")
@@ -559,6 +565,27 @@ def list_plans(active_only=True):
         rows = conn.execute(sql + " ORDER BY id").fetchall()
         keys = ("id", "name", "max_routes", "trial_days", "price_note", "is_active", "created_at")
         return [dict(zip(keys, r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def update_plan(plan_id, **fields):
+    """Update an editable plan column (max_routes / trial_days / price_note /
+    is_active). Used by the plan catalog sync — plan ids and subscriptions
+    referencing them are never touched."""
+    allowed = {k: v for k, v in fields.items()
+               if k in ("max_routes", "trial_days", "price_note", "is_active")}
+    if not allowed:
+        return False
+    if _db.is_mongo_active:
+        return _db.mongo_db.saas_plans.update_one(
+            {"id": int(plan_id)}, {"$set": allowed}).matched_count > 0
+    conn = sqlite3.connect(_db.DB_PATH, timeout=10)
+    try:
+        cur = conn.execute("UPDATE saas_plans SET " + ", ".join(f"{k}=?" for k in allowed)
+                           + " WHERE id=?", (*allowed.values(), int(plan_id)))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 

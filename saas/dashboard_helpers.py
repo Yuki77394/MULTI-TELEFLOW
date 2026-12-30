@@ -3,15 +3,29 @@ saas/dashboard_helpers.py
 ────────────────────────
 Shared text builders for the SaaS dashboards (customer + owner). Pure
 functions where possible so they can be unit-tested without Telegram.
+
+Customer-facing subscription states (exactly five, derived — never stored
+as raw DB strings on the customer screens):
+
+  FREE      no subscription row — the default of every new workspace
+  PENDING   a plan request is waiting for the owner
+  ACTIVE    an activated plan (paid or trial) whose period has not ended
+  EXPIRED   the period ended (paid-plan privileges are gone)
+  REJECTED  the owner declined the request / stopped the subscription
+
+All owner-contact buttons (OWNER CONSOLE on the dashboard, ✉ Contact Owner
+on the subscription screen, ✉ Contact Developer on the purchase screen)
+share ONE mechanism: :func:`owner_chat_url` — the ``tg://user?id=OWNER_ID``
+deep link to the owner's private chat (HTTPS fallback).
 """
 import datetime
 import time
 
-from core.typography import Button
+from core.typography import Button, small_caps
 
 from saas import store
-from saas.store import (SUB_PENDING, SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_SUSPENDED,
-                        SUB_CANCELLED)
+from saas.store import (SUB_PENDING, SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_REJECTED,
+                        SUB_SUSPENDED, SUB_CANCELLED)
 
 
 def fmt_period(sub):
@@ -28,14 +42,16 @@ def fmt_period(sub):
     return f"{days}d {hrs}h left (until {datetime.datetime.fromtimestamp(int(end)).strftime('%Y-%m-%d %H:%M')} UTC)"
 
 
+# Precise internal states — used by the OWNER console only.
 SUB_STATES = {
     SUB_PENDING: "◔ Pending",
     SUB_TRIAL: "◔ Trial",
     SUB_ACTIVE: "● Active",
     SUB_EXPIRED: "▲ Expired",
+    SUB_REJECTED: "⊘ Rejected",
     SUB_SUSPENDED: "▮▮ Suspended",
     SUB_CANCELLED: "⊘ Cancelled",
-    None: "⊘ None",
+    None: "◇ Free",
 }
 
 
@@ -47,44 +63,146 @@ def _expiry_text(sub):
     return datetime.datetime.fromtimestamp(int(end)).strftime("%Y-%m-%d %H:%M UTC")
 
 
+# ─── customer-facing subscription snapshot ────────────────────────────────
+
+def subscription_snapshot(tenant_id):
+    """The workspace's REAL subscription state, derived on the fly so it can
+    never disagree with the database (even in the seconds before the expiry
+    scanner materializes an ended period). Returns a dict:
+
+      state        free / pending / active / expired / rejected / suspended
+      label        the five customer-facing states (◇ Free, ◔ Pending,
+                   ● Active, ▲ Expired, ⊘ Rejected; ▮▮ Suspended only when
+                   the operator explicitly suspends)
+      plan_name    plan on the ACTIVE row, else "Free"
+      expiry       expiry line for the active plan, else None
+      requested    "1 Month ($4.29)" while a request is pending, else None
+      can_forward  True only with an activated, unexpired plan
+    """
+    if tenant_id is None:
+        return {"state": "free", "label": "◇ Free", "plan_name": "Free",
+                "expiry": None, "requested": None, "can_forward": False}
+
+    active = store.get_active_subscription(tenant_id)      # trial / active row
+    latest = store.latest_subscription(tenant_id) or {}
+    now = int(time.time())
+
+    if active and active.get("current_period_end") is not None \
+            and int(active["current_period_end"]) < now:
+        active = None        # period over — the scanner materializes the row soon
+
+    if active:
+        plan = store.get_plan(active["plan_id"]) or {}
+        state, label, plan_name = "active", "● Active", plan.get("name") or "—"
+        expiry = _expiry_text(active)
+    else:
+        st = latest.get("status")
+        plan_name, expiry = "Free", None
+        if st == SUB_PENDING:
+            state, label = "pending", "◔ Pending"
+        elif st in (SUB_REJECTED, SUB_CANCELLED):
+            state, label = "rejected", "⊘ Rejected"
+        elif st == SUB_SUSPENDED:
+            state, label = "suspended", "▮▮ Suspended"
+        elif st in (SUB_EXPIRED, SUB_ACTIVE, SUB_TRIAL):
+            # expired — or an active/trial row whose period has just ended and
+            # that the expiry scanner has not materialized yet
+            state, label = "expired", "▲ Expired"
+        else:
+            state, label = "free", "◇ Free"
+
+    requested = None
+    if state == "pending":
+        req = store.get_plan(latest.get("plan_id")) or {}
+        if req:
+            requested = req.get("name", "—")
+            if req.get("price_note"):
+                requested += f" ({req['price_note']})"
+
+    return {"state": state, "label": label, "plan_name": plan_name,
+            "expiry": expiry, "requested": requested,
+            "can_forward": state == "active"}
+
+
+def subscription_line(tenant_id, with_plan=True):
+    """One-line subscription status reused by every customer screen (main
+    dashboard, Usage, Routes, Status) so they can never disagree."""
+    snap = subscription_snapshot(tenant_id)
+    line = snap["label"]
+    if with_plan and snap["state"] == "active":
+        line += f" — {snap['plan_name']}"
+    return line
+
+
+# ─── contact owner / developer (one mechanism everywhere) ──────────────────
+
+def owner_chat_url():
+    """Direct private-chat deep link to the configured bot owner.
+
+    Primary: ``tg://user?id=<OWNER_ID>`` — generated from the numeric
+    OWNER_ID, no @username needed. HTTPS fallback ``https://t.me/<username>``
+    when OWNER_ID is configured as a username (or missing) and
+    OWNER_USERNAME is set. None when neither is configured — callers then
+    fall back to the in-bot relay (``sa:contact``).
+    """
+    import config
+    owner_id = getattr(config, "OWNER_ID", None)
+    if isinstance(owner_id, int):
+        return f"tg://user?id={owner_id}"
+    username = (str(owner_id).strip().lstrip("@") if owner_id else "") or \
+        (getattr(config, "OWNER_USERNAME", "") or "").strip().lstrip("@")
+    return f"https://t.me/{username}" if username else None
+
+
+def contact_owner_rows():
+    """The ✉ Contact Owner button: a direct deep link to the owner's private
+    chat — the same link behind OWNER CONSOLE and Contact Developer — or the
+    in-bot relay when the owner is not configured on this deployment."""
+    url = owner_chat_url()
+    if url:
+        return [[Button.url(small_caps("✉ Contact Owner"), url)]]
+    return [[Button.inline("✉ Contact Owner", b"sa:contact")]]
+
+
+def contact_developer_rows():
+    """The ✉ Contact Developer button of the purchase screen: opens the
+    owner's (developer's) private Telegram chat; in-bot relay fallback."""
+    url = owner_chat_url()
+    if url:
+        return [[Button.url(small_caps("✉ Contact Developer"), url)]]
+    return [[Button.inline("✉ Contact Developer", b"sa:contact")]]
+
+
 def available_plans():
     """Plans a customer can be assigned (the owner's internal plan is hidden)."""
     return [p for p in store.list_plans(active_only=True) if p.get("name") != "Internal"]
 
 
-def subscription_view(ctx, contact_rows=None, plans=None):
+def subscription_view(ctx, contact_rows=None):
     """(text, rows) for the customer subscription screen.
 
-    Shows the ACTUAL state: the current plan (Free when nothing is active),
-    the subscription status (Pending / Not Subscribed / Active / Trial /
-    Expired / Suspended / Cancelled), the expiry date when applicable, and the
-    plans the owner can assign. ``contact_rows`` is the Contact Owner button
-    (a t.me link when the owner's username is known, otherwise a relay button).
+    Shows the workspace's REAL state: the current plan (Free until a
+    subscription is activated), one of the five clear subscription states,
+    the expiry date when applicable and the requested plan while a request
+    is pending. ◆ My Routes was replaced by ◆ Subscription Plans — route
+    management stays in the main dashboard.
     """
-    active = ctx.subscription                     # trial / active row, or None
-    latest = store.latest_subscription(ctx.tenant_id) if ctx.tenant_id is not None else None
+    snap = subscription_snapshot(ctx.tenant_id)
     tenant = ctx.tenant or {}
     from saas import authz
     usage = authz.tenant_route_usage(ctx.tenant_id) if ctx.tenant_id is not None \
         else {"routes": 0, "active": 0, "limit": None}
 
-    if active:
-        plan = store.get_plan(active["plan_id"])
-        plan_name = plan.get("name") if plan else "—"
-        status = SUB_STATES.get(active.get("status"), active.get("status"))
-    else:
-        plan_name = "Free"
-        status = SUB_STATES.get(latest.get("status")) if latest else "⊘ Not subscribed"
-
     lines = [
         "◫ **Subscription**",
         "",
-        f"◈ **Current Plan:** {plan_name}",
-        f"◫ **Subscription Status:** {status}",
+        f"◈ **Current Plan:** {snap['plan_name']}",
+        f"◫ **Subscription Status:** {snap['label']}",
     ]
-    expiry = _expiry_text(active)
-    if expiry is not None:                        # only when applicable
-        lines.append(f"◷ **Expiry Date:** {expiry}")
+    if snap["expiry"]:
+        lines.append(f"◷ **Expiry Date:** {snap['expiry']}")
+    if snap["requested"]:
+        lines.append(f"◈ **Requested Plan:** {snap['requested']}")
     lines += [
         "",
         f"▣ **Workspace:** {tenant.get('name', '—')}",
@@ -92,64 +210,72 @@ def subscription_view(ctx, contact_rows=None, plans=None):
         + (f" (plan limit {usage['limit']})" if usage["limit"] is not None else ""),
         "",
     ]
-    if active:
+    if snap["can_forward"]:
         lines.append("✓ Forwarding is enabled on your active routes.")
     else:
-        lines.append("▲ Forwarding is **not enabled** on this workspace. Choose a plan below "
-                     "and contact the owner to activate it.")
-
-    plans = plans if plans is not None else available_plans()
-    if plans:
-        lines += ["", "◈ **Available Plans:**"]
-        for p in plans:
-            note = f" — {p['price_note']}" if p.get("price_note") else ""
-            lines.append(f"• {p['name']}: up to {p['max_routes']} routes{note}")
+        lines.append("▲ Forwarding is **not enabled** on this workspace. Open "
+                     "◆ Subscription Plans below, choose a plan and contact "
+                     "the owner to activate it.")
 
     if contact_rows is None:
-        contact_rows = [[Button.inline("✉ Contact Owner", b"sa:contact")]]
+        contact_rows = contact_owner_rows()
     rows = [
-        [Button.inline("◉ Usage", b"sa:usage"), Button.inline("◆ My Routes", b"x10:routes:0")],
+        [Button.inline("◉ Usage", b"sa:usage"),
+         Button.inline("◆ Subscription Plans", b"sa:plans")],
         contact_rows[0],
         [Button.inline("◄ Main Menu", b"menu:back")],
     ]
     return "\n".join(lines), rows
 
 
-# ─── Contact Owner ─────────────────────────────────────────────────────────
+# ─── plan selection screens ────────────────────────────────────────────────
 
-async def resolve_owner_username():
-    """The owner's @username for a t.me link: OWNER_USERNAME when configured,
-    otherwise looked up through the shared account from OWNER_ID (cached)."""
-    import config
-    username = (getattr(config, "OWNER_USERNAME", "") or "").strip().lstrip("@")
-    if username:
-        return username
-    username = store.get_meta("owner_username") or None
-    if username:
-        return username
-    owner_id = getattr(config, "OWNER_ID", None)
-    if not isinstance(owner_id, int):
-        return None
-    try:
-        from core.client import client
-        entity = await client.get_entity(owner_id)
-        username = getattr(entity, "username", None)
-        if username:
-            store.set_meta("owner_username", username)
-            return username
-    except Exception:
-        pass
-    return None
+def plans_view(plans=None):
+    """(text, rows) for the ◆ Subscription Plans screen: one inline button per
+    purchasable plan (name + price), exactly as configured in
+    saas.plan_catalog."""
+    if plans is None:
+        from saas.plan_catalog import purchasable_plans
+        plans = purchasable_plans()
+    lines = [
+        "◆ **Subscription Plans**",
+        "",
+        "Choose a plan to activate forwarding on your workspace:",
+        "",
+    ]
+    rows = []
+    for p in plans:
+        price = p.get("price_note") or "—"
+        rows.append([Button.inline(f"◆ {p['name']} — {price}",
+                                   f"sa:plan:{p['id']}".encode())])
+    lines.append("_Selecting a plan does not activate it — the developer "
+                 "activates your subscription manually after purchase._")
+    rows.append([Button.inline("◫ Back to Subscription", b"sa:sub")])
+    rows.append([Button.inline("◄ Main Menu", b"menu:back")])
+    return "\n".join(lines), rows
 
 
-async def contact_owner_rows():
-    """The Contact Owner button: a direct t.me conversation link when the
-    owner's username is known, otherwise a button that relays the request."""
-    from core import typography
-    username = await resolve_owner_username()
-    if username:
-        return [[Button.url(typography.small_caps("✉ Contact Owner"), f"https://t.me/{username}")]]
-    return [[Button.inline("✉ Contact Owner", b"sa:contact")]]
+def purchase_view(plan, contact_rows=None):
+    """(text, rows) after a customer selected a plan: purchase instructions
+    with the dynamically-selected plan name and price, ✉ Contact Developer
+    (direct private chat with the owner) and ◀ Back to Plans."""
+    name = plan.get("name", "—")
+    price = plan.get("price_note") or "—"
+    text = (
+        "◆ **Subscription Purchase**\n\n"
+        f"◈ **You have selected:** {name}\n"
+        f"◇ **Price:** {price}\n\n"
+        "To purchase this subscription and activate forwarding on your "
+        "workspace, please contact our developer directly.\n\n"
+        "Our developer will assist you with the purchase process and "
+        "manually activate your subscription.\n\n"
+        "Click the button below to contact the developer."
+    )
+    if contact_rows is None:
+        contact_rows = contact_developer_rows()
+    rows = [contact_rows[0],
+            [Button.inline("◀ Back to Plans", b"sa:plans")]]
+    return text, rows
 
 
 def contact_request_text(ctx):
@@ -161,7 +287,7 @@ def contact_request_text(ctx):
             f"▣ **User:** {name}{uname}\n"
             f"♙ **ID:** `{ctx.telegram_id}`\n"
             f"☰ **Workspace:** {tenant.get('name', '—')} (`#{ctx.tenant_id}`)\n\n"
-            "Open ♛ Owner Console → Customers to approve, assign a plan or start a trial.")
+            "Open ♛ Owner Console → ✉ Requests to approve or reject.")
 
 
 def usage_view(tenant_id, days=7):
@@ -171,6 +297,8 @@ def usage_view(tenant_id, days=7):
     tot = summary["total"]
     lines = [
         f"◉ **Usage — last {days} days**",
+        "",
+        f"◫ **Subscription:** {subscription_line(tenant_id)}",
         "",
         f"✓ Sent: **{tot['sent']}**  ·  ✗ Failed: **{tot['failed']}**  ·  ▸ Skipped: **{tot['skipped']}**",
         f"Success rate: **{tot['success_rate'] if tot['success_rate'] is not None else '—'}%**",
@@ -215,7 +343,8 @@ HELP_TEXT = (
     "TeleFlow validates access before creating.\n"
     "4 ▸ Open the route to configure filters, text, buttons, sync — everything "
     "is optional.\n\n"
-    "◫ Forwarding requires an active plan: see ◫ Subscription → ✉ Contact Owner.\n\n"
+    "◫ Forwarding requires an active plan: see ◫ Subscription → "
+    "◆ Subscription Plans, then ✉ Contact Owner to purchase and activate it.\n\n"
     "ℹ Only the permissions a feature needs are ever requested. Your data "
     "(routes, settings, mappings, statistics) is isolated to your workspace."
 )
@@ -231,20 +360,28 @@ def help_view():
 
 async def tenant_welcome(event, ctx):
     """(text, rows) reply for an authenticated SaaS user pressing /start."""
-    from assistant.menu import saas_dashboard_text, saas_menu_buttons
-    text = saas_dashboard_text(ctx.platform_owner)
+    from assistant.menu import SAAS_MENU_TEXT, saas_menu_buttons
+    from core.typography import fit
+    rows = saas_menu_buttons(ctx.platform_owner)
+    text = SAAS_MENU_TEXT
+    if not ctx.platform_owner:
+        # the dashboard communicates the workspace's subscription state
+        text = text.replace("☞ **Choose an action:**",
+                            f"◫ **Subscription:** {subscription_line(ctx.tenant_id)}"
+                            "\n\n☞ **Choose an action:**")
     hint = None
     if not ctx.platform_owner and not ctx.subscription_ok:
-        hint = ("☞ **Next:** ⊕ Join Channel to connect your channels, then ◫ Subscription → "
-                "✉ Contact Owner to get a plan.\n\n☞ **Choose an action:**")
+        hint = ("☞ **Next:** ◫ Subscription → ◆ Subscription Plans to choose a "
+                "plan, then ✉ Contact Owner to activate forwarding.\n\n"
+                "☞ **Choose an action:**")
     else:
         onboard = store.get_onboarding(ctx.tenant_id)
         if onboard and onboard.get("step") != "done":
-            hint = ("☞ **Start with ⊕ Join Channel / ⊕ Add Route** (see ❔ Help & Setup for "
-                    "the channel setup steps).\n\n☞ **Choose an action:**")
+            hint = ("☞ **Start with ⊕ Join Channel / ⊕ Add Route** (see ❔ Help & "
+                    "Setup for the channel setup steps).\n\n☞ **Choose an action:**")
     if hint:
         text = text.replace("☞ **Choose an action:**", hint)
-    return text, saas_menu_buttons(ctx.platform_owner)
+    return fit(text, rows), rows
 
 
 async def welcome_unregistered(event):

@@ -45,6 +45,7 @@ def _fresh_globals(db):
     try:                                   # SaaS caches (auth contexts, breaker)
         from saas import auth as _saas_auth, health as _saas_health
         _saas_auth.invalidate()
+        _saas_auth.clear_rate_limits()    # the limiter is process-global
         _saas_health.clear()
     except Exception:
         pass
@@ -107,9 +108,10 @@ USER_B = 1002         # customer B
 
 def _make_saas_env(db, backend_name, tmp_path=None):
     """Bootstrap the SaaS layer over a fresh engine schema and register the
-    platform owner + two customers. Registration alone grants NO subscription;
-    like in production, the owner then approves both through the subscription
-    mechanism (renew_subscription), which is what the existing SaaS tests assume."""
+    platform owner + two customers. Registration alone grants NOTHING (every
+    workspace starts on the Free plan, exactly like production); the owner
+    then approves both through the subscription mechanism (renew_subscription),
+    which is what the existing SaaS tests assume."""
     from saas import store, auth, subscriptions
     store.init_saas_schema()
     owner_tenant = store.bootstrap(owner_telegram_id=OWNER_TG, owner_name="Owner")
@@ -118,7 +120,7 @@ def _make_saas_env(db, backend_name, tmp_path=None):
     tenant_a = [m["tenant_id"] for m in store.memberships_of_user(USER_A)][0]
     tenant_b = [m["tenant_id"] for m in store.memberships_of_user(USER_B)][0]
     for tid in (tenant_a, tenant_b):
-        assert store.latest_subscription(tid)["status"] == store.SUB_PENDING
+        assert store.get_active_subscription(tid) is None          # Free plan
         subscriptions.renew_subscription(tid, days=30, actor_user_id=OWNER_TG)   # owner approves
     auth.invalidate()
     return type("SaasEnv", (), {

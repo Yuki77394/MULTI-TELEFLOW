@@ -1,11 +1,16 @@
 """
 assistant/saas_dashboard.py
-───────────────────────────
+──────────────────────────
 Customer-facing SaaS screens, dispatched on the ``sa:`` callback prefix:
 
-  sa:sub          subscription status (actual plan, status, expiry, plans,
-                  ✉ Contact Owner)                 sa:usage[:days]   usage stats
-  sa:help         onboarding & permissions         sa:contact        relay a request to the owner
+  sa:sub          subscription status (actual plan, state, expiry, requested
+                  plan, ✉ Contact Owner)
+  sa:plans        ◆ Subscription Plans — one button per purchasable plan
+  sa:plan:<id>    purchase instructions for the selected plan (records the
+                  pending request; NEVER activates the subscription)
+  sa:usage[:days] usage stats                      sa:help   onboarding help
+  sa:contact      relay a request to the owner (fallback when the owner has
+                  no resolvable deep link)
   sa:join         ⊕ Join Channel wizard (invite link / @username / ID)
   sa:channels     ☰ My Channels (connected channels) → use as source / target
   sa:chdel:<id>   forget a channel                 sa:chsrc / sa:chtgt <id>  start a route with it
@@ -20,9 +25,9 @@ from telethon import events
 from core.logger import logger
 from core.typography import Button
 
-from saas import auth, store
+from saas import auth, store, subscriptions
 from saas.dashboard_helpers import (subscription_view, usage_view, help_view,
-                                    contact_owner_rows, contact_request_text)
+                                    plans_view, purchase_view)
 from saas.auth import PermissionDenied
 
 PREFIX = "sa:"
@@ -96,9 +101,7 @@ def register(bot_client):
 
 async def _dispatch(event, ctx, action, args, text):
     if action == "sub":
-        contact = await contact_owner_rows()
-        plans = await _to_thread(_available_plans)
-        await _render(event, *subscription_view(ctx, contact_rows=contact, plans=plans))
+        await _render(event, *subscription_view(ctx))
 
     elif action == "usage":
         days = int(args[0]) if args else 7
@@ -109,6 +112,26 @@ async def _dispatch(event, ctx, action, args, text):
 
     elif action == "contact":
         await _contact_owner(event, ctx)
+
+    # ── subscription plans: browse → select → contact the developer ───────
+    elif action == "plans":
+        from saas.plan_catalog import purchasable_plans
+        plans = await _to_thread(purchasable_plans)
+        await _render(event, *plans_view(plans))
+
+    elif action == "plan":
+        pid = int(args[0])
+        plan = await _to_thread(store.get_plan, pid)
+        if not plan or not plan.get("is_active"):
+            await _alert(event, "▲ This plan is not available.")
+            return
+        from saas.plan_catalog import duration_days
+        # selecting a plan records the pending request (never an entitlement)
+        _sub_id, changed = await _to_thread(
+            subscriptions.request_plan, ctx.tenant_id, pid, ctx.telegram_id)
+        if changed:
+            await _notify_owner_request(ctx, plan, duration_days(plan))
+        await _render(event, *purchase_view(plan))
 
     # ── channels: connect / list / use ─────────────────────────────────────
     elif action == "join":
@@ -144,15 +167,39 @@ async def _dispatch(event, ctx, action, args, text):
         await _alert(event, "▲ Unknown action. Reopen the menu.")
 
 
-def _available_plans():
-    from saas.dashboard_helpers import available_plans
-    return available_plans()
+async def _notify_owner_request(ctx, plan, days):
+    """Best-effort: tell the owner a plan was requested (customer, workspace,
+    selected plan, price, duration) so they can approve or reject it from
+    the Owner Console. Never raises into the customer's flow."""
+    import config
+    from saas import notifier
+    owner_id = getattr(config, "OWNER_ID", None)
+    if not isinstance(owner_id, int):
+        return                     # not reachable by direct message → the console still shows it
+    try:
+        user = ctx.user or {}
+        name = user.get("first_name") or user.get("username") or "—"
+        uname = f" (@{user['username']})" if user.get("username") else ""
+        tenant = ctx.tenant or {}
+        price = plan.get("price_note") or "—"
+        await notifier.notify_user(
+            owner_id,
+            "✉ **Subscription Request**\n\n"
+            f"▣ **User:** {name}{uname}\n"
+            f"♙ **ID:** `{ctx.telegram_id}`\n"
+            f"☰ **Workspace:** {tenant.get('name', '—')} (`#{ctx.tenant_id}`)\n"
+            f"◈ **Selected Plan:** {plan.get('name', '—')} ({price})\n"
+            f"◷ **Duration:** {days} days\n\n"
+            "Open ♛ Owner Console → ✉ Requests to approve or reject.")
+    except Exception as e:
+        logger.warning(f"Could not notify the owner of a plan request: {e}")
 
 
 async def _contact_owner(event, ctx):
-    """Relay button (used when the owner has no resolvable @username): sends
-    the request to the owner through the Assistant Bot."""
+    """Relay fallback (used when the owner has no deep link configured):
+    sends the request to the owner through the Assistant Bot."""
     import config
+    from saas.dashboard_helpers import contact_request_text
     owner_id = getattr(config, "OWNER_ID", None)
     if not isinstance(owner_id, int):
         await _alert(event, "▲ The owner is not configured on this deployment (OWNER_ID).")

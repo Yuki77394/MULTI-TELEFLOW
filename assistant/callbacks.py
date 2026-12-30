@@ -134,13 +134,20 @@ async def show_status(event):
     db_name, db_latency = get_db_status()
 
     if ctx is not None and not ctx.legacy:
-        # customers see their workspace status only
+        # customers see their workspace status only — with the same
+        # subscription state every other screen shows (Free / Pending /
+        # Active / Expired / Rejected)
+        if ctx.platform_owner:
+            sub_state = "♛ Platform owner"
+        else:
+            from saas.dashboard_helpers import subscription_line
+            sub_state = subscription_line(ctx.tenant_id)
         text = (
             "⊙ **TeleFlow Status:**\n\n"
             f"• **Engine:** {ub_status}\n"
             f"• **Uptime:** `{uptime}`\n"
             f"• **Your routes:** `{active_count}` active / `{len(rules)}` total\n"
-            f"• **Subscription:** {'● active' if ctx.subscription_ok else '▲ paused'}\n"
+            f"• **Subscription:** {sub_state}\n"
         )
     else:
         text = (

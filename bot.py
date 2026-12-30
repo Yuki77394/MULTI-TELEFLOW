@@ -65,6 +65,11 @@ async def start_platform():
         import config as _config
         if getattr(_config, "SAAS_ENABLED", True):
             owner_tenant = await db_call(saas_store.bootstrap, config.OWNER_ID)
+            # paid plan catalog: seeded/synced on EVERY start (also on
+            # already-bootstrapped deployments) so prices and route limits in
+            # saas/plan_catalog.py are always what the screens show
+            from saas.plan_catalog import ensure_catalog_plans
+            await db_call(ensure_catalog_plans)
             from workers import subscription_scanner
             subscription_scanner.start()
             logger.info(f"SaaS control layer active (owner tenant #{owner_tenant}).")

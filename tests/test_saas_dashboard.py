@@ -109,10 +109,11 @@ async def test_subscription_screen(bot):
     assert "Current Plan:** Starter" in text                 # the approved plan
     assert "Subscription Status:** ● Active" in text
     assert "Expiry Date:" in text                            # applicable for an active plan
-    assert "Available Plans" in text
     data = rows_to_data(rows)
-    assert "sa:usage" in data and "x10:routes:0" in data
-    # Contact Owner: a relay button when the owner has no resolvable username
+    assert "sa:usage" in data and "sa:plans" in data
+    # ◆ Subscription Plans replaced MY ROUTES on this screen
+    assert "x10:routes:0" not in data
+    # Contact Owner: a relay button when the owner has no resolvable deep link
     assert "sa:contact" in data
     assert "sa:sub" not in data
 

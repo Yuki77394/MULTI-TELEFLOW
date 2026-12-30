@@ -139,20 +139,25 @@ def test_saas_backup_restore_roundtrip(saas):
 
 
 def test_registration_never_grants_a_subscription(saas):
-    """A newly registered customer holds NO entitlement: the subscription row is
-    'pending' and nothing is active until the owner approves."""
+    """A newly registered customer holds NO entitlement: the workspace is on
+    the FREE plan (no subscription row at all) until the customer requests a
+    plan — which records a 'pending' request, never an entitlement."""
     saas.auth.register_customer(5150, username="dave", first_name="Dave")
     memberships = store.memberships_of_user(5150)
     assert memberships
     tid = memberships[0]["tenant_id"]
     assert store.get_active_subscription(tid) is None            # nothing active / trial
-    latest = store.latest_subscription(tid)
-    assert latest["status"] == "pending"
-    assert latest["current_period_end"] is None
+    assert store.latest_subscription(tid) is None                # Free: no request yet
     ok, reason = subscriptions.effective_state(tid)
+    assert not ok and reason == "no active subscription"
+    # requesting a plan records a pending request — still grants nothing
+    plan = store.get_plan_by_name("Starter") or store.create_plan("Starter")
+    sid, changed = subscriptions.request_plan(tid, plan["id"], 5150)
+    assert changed and sid
+    assert store.latest_subscription(tid)["status"] == "pending"
+    assert store.get_active_subscription(tid) is None
+    ok, _ = subscriptions.effective_state(tid)
     assert not ok
-    # the plan row is only a *proposal* of what the owner may assign
-    assert store.get_plan(latest["plan_id"])["name"] == "Starter"
     # only the owner's mechanism grants access
     subscriptions.renew_subscription(tid, days=30, actor_user_id=saas.owner_tg)
     assert store.get_active_subscription(tid)["status"] == "active"

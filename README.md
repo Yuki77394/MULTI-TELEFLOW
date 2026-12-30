@@ -22,17 +22,24 @@ data is strictly isolated.**
   resolved automatically and saved under ☰ My Channels), ◫ Subscription,
   ◉ Usage, ❔ Help & Setup: only the customer's own records are ever listed or
   reachable.
-* **Owner console** — ♛ all customers, per-customer subscription management
-  (renew / trial / suspend / cancel), all routes, user blocking, audit trail,
-  system status. Ordinary customers can never reach it.
-* **Subscriptions & plans** — registering grants **nothing**: a new customer
-  starts as *Pending* (Current Plan: Free) and cannot create routes until the
-  owner approves, assigns or extends a plan from the Owner Console (trial /
-  active / expired / suspended / cancelled states, route limits per plan).
-  Expiry or revocation pauses **only** the affected customer's routes and
-  renewal restores exactly those. The Subscription screen shows the real plan,
-  status and expiry plus a ✉ Contact Owner button. Payment-gateway hooks are
-  deliberately not included yet.
+* **Owner console** — ♛ all customers, pending plan requests (✉ Requests),
+  per-customer subscription management (approve / reject / renew / trial /
+  assign / suspend / cancel), all routes, user blocking, audit trail, system
+  status. Ordinary customers can never reach it — their ♛ OWNER CONSOLE
+  button opens a direct private chat with the owner instead
+  (`tg://user?id=OWNER_ID`, `https://t.me/…` fallback).
+* **Subscriptions & plans** — registering grants **nothing**: every new
+  customer starts on the **Free plan** and cannot create routes until the
+  owner activates a subscription. Customers choose one of the six centrally
+  configured plans (◆ Subscription Plans: 1/2/3/6/9/12 months — see
+  `saas/plan_catalog.py`), get the purchase instructions with a ✉ Contact
+  Developer button, and the owner approves (activates the requested plan for
+  its own duration), rejects, assigns, extends or trials from the Owner
+  Console. Customer-facing states are exactly FREE / PENDING / ACTIVE /
+  EXPIRED / REJECTED (route limits enforced per plan); expiry or revocation
+  pauses **only** the affected customer's routes and renewal restores exactly
+  those. Payment processing is deliberately not included — purchase and
+  activation happen through the developer.
 * **Manual onboarding model** — customers add the shared account to their
   channels themselves; the bot validates source read access, target posting
   rights and the per-feature rights (edit / delete / pin sync) before a route is

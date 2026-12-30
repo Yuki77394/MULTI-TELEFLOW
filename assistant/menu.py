@@ -1,7 +1,7 @@
 from telethon import events
 from core.logger import logger
 from core.permissions import is_authorized
-from core.typography import Button, fit
+from core.typography import Button, fit, small_caps
 
 async def is_bot_owner(event):
     """Legacy authorization check (owner + super users). Kept for the
@@ -68,15 +68,33 @@ SAAS_CUSTOMER_BUTTONS = [
     ],
 ]
 
-SAAS_OWNER_EXTRA_ROWS = [
+# The platform owner's administrative console (own: callbacks re-validate the
+# role on every action — ordinary customers can never open it).
+SAAS_OWNER_CONSOLE_ROWS = [
     [Button.inline("♛ Owner Console", b"own:menu")],
 ]
+
+
+def _owner_contact_rows():
+    """Customers' direct line to the developer: the OWNER CONSOLE (and ✉
+    Contact Owner) buttons open the owner's private Telegram chat through
+    the tg://user?id=OWNER_ID deep link (https://t.me fallback) — never an
+    internal dashboard, never another bot. Empty when the owner is not
+    configured (the in-bot relay in ◫ Subscription still works)."""
+    from saas.dashboard_helpers import owner_chat_url
+    url = owner_chat_url()
+    if not url:
+        return []
+    return [[Button.url(small_caps("✉ Contact Owner"), url),
+             Button.url(small_caps("♛ Owner Console"), url)]]
 
 
 def saas_menu_buttons(platform_owner: bool):
     rows = [list(r) for r in SAAS_CUSTOMER_BUTTONS]
     if platform_owner:
-        rows.extend([list(r) for r in SAAS_OWNER_EXTRA_ROWS])
+        rows.extend([list(r) for r in SAAS_OWNER_CONSOLE_ROWS])
+    else:
+        rows.extend(_owner_contact_rows())
     return rows
 
 

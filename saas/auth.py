@@ -169,10 +169,13 @@ async def _resolve_uncached(event, sender_id, register_unknown) -> AuthContext:
 
 
 def register_customer(telegram_id, username=None, first_name=None, name=None):
-    """Register a new customer: personal tenant + membership. The workspace
-    starts WITHOUT any entitlement — a ``pending`` subscription row records
-    that a plan still has to be approved/assigned by the platform owner
-    (Owner Console). No active or trial subscription is ever created here.
+    """Register a new customer: personal tenant + membership.
+
+    The workspace starts on the **Free plan by default** — NO subscription
+    row exists until the customer actually requests one (◫ Subscription →
+    ◆ Subscription Plans → plan), which records a ``pending`` request the
+    owner then approves or rejects from the Owner Console. Nothing is ever
+    activated automatically at registration.
     Returns the user row, or None when the user already existed."""
     if store.get_user(telegram_id):
         return None
@@ -181,19 +184,11 @@ def register_customer(telegram_id, username=None, first_name=None, name=None):
                              role=store.ROLE_CUSTOMER, status=USER_ACTIVE)
     tenant_id = store.create_tenant(f"{label} — tenant #{telegram_id}")
     store.add_membership(telegram_id, tenant_id, role="admin")
-    store.ensure_default_plans()
-    plan = store.get_plan_by_name(_default_plan_name()) or store.create_plan(_default_plan_name())
-    store.create_subscription(tenant_id, plan["id"], status=store.SUB_PENDING)
     store.set_onboarding(tenant_id, "welcome")
     store.audit(tenant_id, telegram_id, "customer.registered",
-                details=f"tenant #{tenant_id} created; subscription pending owner approval")
+                details=f"tenant #{tenant_id} created on the Free plan")
     invalidate(telegram_id)
     return user
-
-
-def _default_plan_name():
-    import config
-    return getattr(config, "SAAS_DEFAULT_PLAN", "Starter")
 
 
 def _sender_username(event):
@@ -213,7 +208,12 @@ def _sender_first_name(event):
 
 # ─── rate limiting ─────────────────────────────────────────────────────────
 
-_rate = {}            # telegram_id -> (window_start, count)
+_rate = {}            # (telegram_id, window) -> count
+
+
+def clear_rate_limits():
+    """Drop every rate-limit window (used by the test harness for isolation)."""
+    _rate.clear()
 
 
 def rate_limit(telegram_id, limit_per_minute=None) -> bool:

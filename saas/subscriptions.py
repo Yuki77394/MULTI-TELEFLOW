@@ -24,7 +24,8 @@ import time
 from core.logger import logger
 from database import database as _db
 from saas import store
-from saas.store import (SUB_ACTIVE, SUB_TRIAL, SUB_EXPIRED, SUB_SUSPENDED, SUB_CANCELLED,
+from saas.store import (SUB_ACTIVE, SUB_TRIAL, SUB_PENDING, SUB_REJECTED, SUB_EXPIRED,
+                        SUB_SUSPENDED, SUB_CANCELLED,
                         TENANT_ACTIVE, TENANT_SUSPENDED, TENANT_DISABLED)
 
 REASON_SUBSCRIPTION = "subscription"
@@ -91,6 +92,75 @@ def renew_subscription(tenant_id, days=30, plan_id=None, actor_user_id=None):
     from saas import auth as _auth
     _auth.invalidate()
     return sub_id
+
+
+def start_trial(tenant_id, days=7, plan_id=None, actor_user_id=None):
+    """Owner-side: start a trial (status ``trial``) — the same privileges as
+    an activated plan for a limited time. Returns the new subscription id."""
+    now = _now()
+    latest = store.latest_subscription(tenant_id) or {}
+    plan_id = plan_id or latest.get("plan_id")
+    if plan_id is None:
+        plan = store.get_plan_by_name(_default_plan_name())
+        plan_id = plan["id"] if plan else None
+    end = now + int(days) * 86400 if days and int(days) > 0 else None
+    sub_id = store.create_subscription(tenant_id, plan_id, status=SUB_TRIAL,
+                                       period_start=now, period_end=end)
+    _db.resume_tenant_routes(tenant_id, only_reason=REASON_SUBSCRIPTION)
+    store.audit(tenant_id, actor_user_id, "subscription.trial_started",
+                entity_type="subscription", entity_id=sub_id,
+                details=f"{days or '∞'} days, plan #{plan_id}")
+    from saas import auth as _auth
+    _auth.invalidate()
+    return sub_id
+
+
+def request_plan(tenant_id, plan_id, actor_user_id=None):
+    """Record a customer's plan selection as the workspace's pending
+    subscription request.
+
+    NEVER grants an entitlement — activation stays with the owner (Owner
+    Console → Approve). Re-selecting another plan updates the open request
+    in place instead of stacking rows; re-selecting the same plan is a
+    no-op. Returns ``(subscription_id, changed)`` — ``changed`` tells the
+    caller whether the owner should be notified again.
+    """
+    plan = store.get_plan(plan_id)
+    plan_name = plan.get("name") if plan else f"#{plan_id}"
+    latest = store.latest_subscription(tenant_id)
+    if latest and latest.get("status") == SUB_PENDING:
+        if int(latest.get("plan_id") or 0) == int(plan_id):
+            return latest["id"], False
+        store.update_subscription(latest["id"], plan_id=int(plan_id))
+        store.audit(tenant_id, actor_user_id, "subscription.requested",
+                    entity_type="subscription", entity_id=latest["id"],
+                    details=f"requested plan changed to {plan_name}")
+        from saas import auth as _auth
+        _auth.invalidate()
+        return latest["id"], True
+    sub_id = store.create_subscription(tenant_id, int(plan_id), status=SUB_PENDING)
+    store.audit(tenant_id, actor_user_id, "subscription.requested",
+                entity_type="subscription", entity_id=sub_id,
+                details=f"requested plan {plan_name}")
+    from saas import auth as _auth
+    _auth.invalidate()
+    return sub_id, True
+
+
+def reject_request(tenant_id, actor_user_id=None, reason=None):
+    """Owner-side: mark the workspace's pending plan request as rejected.
+    The customer keeps Free-plan privileges (no forwarding). Returns the
+    rejected subscription id, or None when there was no pending request."""
+    latest = store.latest_subscription(tenant_id)
+    if not latest or latest.get("status") != SUB_PENDING:
+        return None
+    store.update_subscription(latest["id"], status=SUB_REJECTED)
+    store.audit(tenant_id, actor_user_id, "subscription.rejected",
+                entity_type="subscription", entity_id=latest["id"],
+                details=reason or "request declined by operator")
+    from saas import auth as _auth
+    _auth.invalidate()
+    return latest["id"]
 
 
 def suspend_subscription(tenant_id, actor_user_id=None, reason=None):

@@ -26,10 +26,9 @@ if OWNER_ID:
     except ValueError:
         pass
 
-# Owner's Telegram @username (with or without @). Shown as the "Contact Owner"
-# link in the customer subscription screen. Optional: when empty the bot looks
-# the username up from OWNER_ID through the shared account, and otherwise
-# relays subscription requests to the owner directly.
+# Owner's Telegram @username (with or without @). HTTPS fallback
+# (https://t.me/<username>) for the direct owner-chat buttons when OWNER_ID
+# is not a numeric id. Optional.
 OWNER_USERNAME = os.getenv("OWNER_USERNAME", "").strip().lstrip("@")
 
 # Bot Token for Assistant
@@ -51,12 +50,15 @@ def _flag(name, default):
 SAAS_ENABLED = _flag("SAAS_ENABLED", "true")
 
 # Automatically create a workspace (tenant) when an unknown Telegram user
-# starts the bot. The workspace starts WITHOUT a subscription ("Pending"):
+# starts the bot. The workspace starts on the FREE plan (no subscription row):
+# customers request a plan themselves (Subscription → Subscription Plans);
 # only the owner approves, assigns or extends plans (Owner Console).
 # false = invite-only.
 SAAS_AUTO_REGISTER = _flag("SAAS_AUTO_REGISTER", "true")
 
-# Name and route limit of the default plan every new customer starts on.
+# Name and route limit of the default plan the owner's quick "Approve 30d"
+# action assigns. The six purchasable plans (names, durations, prices, route
+# limits) are configured centrally in saas/plan_catalog.py.
 SAAS_DEFAULT_PLAN = os.getenv("SAAS_DEFAULT_PLAN", "Starter").strip() or "Starter"
 SAAS_DEFAULT_MAX_ROUTES = int(os.getenv("SAAS_DEFAULT_MAX_ROUTES", "3") or 3)
 
