@@ -66,21 +66,37 @@ inside a `/help` example, now replaced with `▲`. What remains by design:
 * `modules/auto_react.py` — the reaction set sent through Telegram's
   reaction API (reactions are emojis by definition; functional, not UI).
 
-## 5. Coloured buttons
+## 5. Coloured buttons (corrected allocation)
 
 One central implementation: `core/typography.py`'s `Button` wrapper maps
-every button to its purpose colour (explicit `style=` overrides, label
-inference otherwise — so the same purpose is always the same colour):
+every button to its purpose colour, inferred from whole-word label
+matching (so *Backup* ≠ *back*, *Unblock* ≠ *block*) in strict
+**RED > GREEN > BLUE** priority; explicit `style=` overrides win:
 
-* **BLUE (primary)** — navigation/information: Main Menu, My Routes,
-  Add Route, Join Channel, My Channels, Help & Setup, Status, Usage, PLAN,
-  every Back button, toggles, filters, statistics, plan-selection buttons.
-* **GREEN (success)** — positive/assistance: Contact Owner, Owner Console
-  (customer contact), Contact Developer, Approve, Activate, Renew, Trial,
-  Resume, Unblock, Assign (assigning a plan activates it).
-* **RED (danger)** — destructive/rejection: Reject Request, Delete Route /
-  Rule / Button, Remove, Clear, Deauthorize, Suspend, Block, Cancel sub,
-  "Yes, delete" confirmations.
+* **RED (danger)** — back / cancel / exit actions and destructive or
+  rejection operations: every *Back* / *Back to …* button (incl. ◀ Back to
+  Plans, Back to Subscription), Cancel (wizards and confirmations), Stop,
+  Reset Settings, Delete (Rule / Route / Target / Button), Remove, Clear,
+  Deauthorize, Reject Request, Suspend, Block, Cancel sub, "Yes, delete"
+  confirmations.
+* **GREEN (success)** — special, administrative and important actions:
+  Owner Console, Contact Owner, Contact Developer, Approve, Activate,
+  Renew, Trial, Resume, Unblock, Add (Route / Rule / Button / Super User /
+  Target …), Join Channel / Join Chat, Connect Another, Duplicate, Backup
+  to Saved Msgs, Start Copy, Use as Source / Use as Target, the six
+  plan-selection buttons (purchase / request plan), Enable.
+* **BLUE (primary)** — ordinary navigation and information: Main Menu, My
+  Routes, My Channels, Subscription, PLAN, Usage, Status, Help & Setup,
+  Refresh, pagination (Previous / Next), Console / Customers / Requests /
+  Routes / Logs / Users, view/detail screens, settings toggles and
+  set-value wizards.
+
+Notes on deliberate edge classifications (actual purpose, per the priority
+rule): the two *Remove all links / Remove original text* text-transform
+**toggles** are BLUE (they configure forwarding, they do not delete
+anything); *Pause* is BLUE (a reversible state toggle — Stop, which aborts
+a running operation, is RED); the destructive confirmation **Yes** buttons
+are RED (destructive wins over "confirm" per the priority rule).
 
 The bot uses inline keyboards exclusively (no reply keyboards exist in the
 codebase); reply-keyboard styling is available through the same wrapper if

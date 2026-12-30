@@ -319,8 +319,10 @@ def text_view(route):
          _b("✎ web text", "lkto", s, t, "web")],
         [_b(f"Telegram links: {_link_desc(lk.get('tg'))}", "lkcycle", s, t, "tg"),
          _b("✎ tg text", "lkto", s, t, "tg")],
-        [_b(f"{_flag(st.get('nolinks'))} Remove all links", "style", s, t, "nolinks"),
-         _b(f"{_flag(st.get('notext'))} Remove original text", "style", s, t, "notext")],
+        [_b(f"{_flag(st.get('nolinks'))} Remove all links", "style", s, t, "nolinks",
+             style=Button.PRIMARY),          # text-transform toggle, not a removal
+         _b(f"{_flag(st.get('notext'))} Remove original text", "style", s, t, "notext",
+             style=Button.PRIMARY)],         # text-transform toggle, not a removal
         [_b(f"{_flag(st.get('bold'))} Bold everything", "style", s, t, "bold"),
          _b(f"{_flag(st.get('caps'))} Small caps", "style", s, t, "caps")],
         [_b(f"{_flag(st.get('fonts', True))} " + "{(text).fontname} fonts", "style", s, t, "fonts")],
@@ -448,8 +450,14 @@ def all_stats_view(days=7):
     return "\n".join(lines), rows
 
 
-def confirm_view(text, yes_action, yes_args, no_action, no_args, yes_label="✓ Yes"):
-    rows = [[_b(yes_label, yes_action, *yes_args), _b("⊗ Cancel", no_action, *no_args)]]
+def confirm_view(text, yes_action, yes_args, no_action, no_args, yes_label="✓ Yes",
+                 yes_style=Button.DANGER):
+    """Confirmation screens. The yes button confirms the operation — every
+    confirmation in the bot is a destructive one (delete / reset / remove
+    all), so it is RED by default; ``yes_style`` overrides for positive
+    confirmations."""
+    rows = [[_b(yes_label, yes_action, *yes_args, style=yes_style),
+             _b("⊗ Cancel", no_action, *no_args)]]
     return text, rows
 
 

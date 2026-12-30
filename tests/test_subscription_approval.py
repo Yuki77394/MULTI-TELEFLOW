@@ -331,13 +331,13 @@ async def test_plan_selection_shows_purchase_instructions_and_never_activates(en
     assert "Price:** $4.29" in text
     assert "contact our developer" in text
     # ✉ Contact Developer opens the owner's profile natively (green); ◀ Back
-    # to Plans returns (blue)
+    # to Plans returns (red — back/exit action)
     profiles = _profile_buttons(rows)
     assert profiles and getattr(profiles[0].type, "user_id") == env.owner_tg
     assert _btn_style(profiles[0]) == "success"
     assert not _url_buttons(rows)
     back = [b for row in rows for b in row if _btn_text(b) and "ʙᴀᴄᴋ ᴛᴏ ᴘʟᴀɴs" in _btn_text(b)]
-    assert back and _btn_style(back[0]) == "primary"
+    assert back and _btn_style(back[0]) == "danger"
     assert "sa:plans" in rows_to_data(rows)
     # the request was recorded as PENDING — nothing was activated
     latest = store.latest_subscription(tid)
@@ -558,22 +558,64 @@ async def test_subscription_screen_plan_button_label(env):
 
 
 @pytest.mark.asyncio
-async def test_button_colours_match_purpose(env):
-    """Coloured Telegram buttons: blue navigation, green positive/contact,
-    red destructive — consistently across screens."""
+async def test_button_colours_match_purpose(env, monkeypatch):
+    """Coloured Telegram buttons, strict rules: RED = back / cancel / exit /
+    destructive, GREEN = special / administrative / important actions,
+    BLUE = ordinary navigation and information — consistently everywhere."""
+    import config
     from saas.plan_catalog import ensure_catalog_plans
     ensure_catalog_plans()
     from core.typography import Button
 
     # classifier sanity: same purpose → same colour everywhere
-    assert Button.infer_style("◄ Main Menu") == Button.PRIMARY
-    assert Button.infer_style("✉ Contact Owner") == Button.SUCCESS
-    assert Button.infer_style("▸ Approve — 1 Month") == Button.SUCCESS
+    # RED: back / cancel / exit / destructive
+    assert Button.infer_style("◄ Back to Route") == Button.DANGER
+    assert Button.infer_style("◀ Back to Plans") == Button.DANGER
+    assert Button.infer_style("◫ Back to Subscription") == Button.DANGER
+    assert Button.infer_style("⊗ Cancel") == Button.DANGER
+    assert Button.infer_style("■ Stop") == Button.DANGER
+    assert Button.infer_style("↺ Reset Settings") == Button.DANGER
     assert Button.infer_style("⊘ Reject Request") == Button.DANGER
     assert Button.infer_style("✘ Yes, delete") == Button.DANGER
-    assert Button.infer_style("▮▮ Pause") == Button.PRIMARY          # not destructive
+    assert Button.infer_style("⊘") == Button.DANGER            # bare delete button
+    # GREEN: special / administrative / important actions
+    assert Button.infer_style("✉ Contact Owner") == Button.SUCCESS
+    assert Button.infer_style("♛ Owner Console") == Button.SUCCESS
+    assert Button.infer_style("✉ Contact Developer") == Button.SUCCESS
+    assert Button.infer_style("▸ Approve — 1 Month") == Button.SUCCESS
+    assert Button.infer_style("⊕ Add Route") == Button.SUCCESS
+    assert Button.infer_style("⊕ Join Channel") == Button.SUCCESS
+    assert Button.infer_style("❐ Duplicate") == Button.SUCCESS
+    # BLUE: ordinary navigation / information
+    assert Button.infer_style("◄ Main Menu") == Button.PRIMARY
+    assert Button.infer_style("◄ Console") == Button.PRIMARY      # destination nav
+    assert Button.infer_style("◄ Previous") == Button.PRIMARY     # pagination
+    assert Button.infer_style("▮▮ Pause") == Button.PRIMARY       # reversible toggle
+    assert Button.infer_style("↻ Refresh") == Button.PRIMARY
 
-    # subscription screen: USAGE/PLAN blue, Main Menu blue
+    # main menu: contact pair + Add Route + Join Channel green, nav blue
+    monkeypatch.setattr(config, "OWNER_ID", env.owner_tg)
+    monkeypatch.setattr(config, "OWNER_USERNAME", "")
+    from assistant import menu
+    menu.register(env.bot)
+    ev = FakeBotMessage("/start", env.user_a)
+    await env.bot.trigger("NewMessage", ev)
+    rows = ev.responses[0][1]
+
+    def _style_of(word):
+        return [_btn_style(b) for row in rows for b in row
+                if _btn_text(b) and word in _btn_text(b)]
+    assert _style_of("ᴄᴏɴᴛᴀᴄᴛ ᴏᴡɴᴇʀ") == ["success"]
+    assert _style_of("ᴏᴡɴᴇʀ ᴄᴏɴsᴏʟᴇ") == ["success"]
+    assert _style_of("ᴀᴅᴅ ʀᴏᴜᴛᴇ") == ["success"]
+    assert _style_of("ᴊᴏɪɴ ᴄʜᴀɴɴᴇʟ") == ["success"]
+    assert _style_of("ᴍʏ ʀᴏᴜᴛᴇs") == ["primary"]
+    assert _style_of("ᴍʏ ᴄʜᴀɴɴᴇʟs") == ["primary"]
+    assert _style_of("ᴜsᴀɢᴇ") == ["primary"]
+    assert _style_of("ʜᴇʟᴘ") == ["primary"]
+    assert _style_of("sᴜʙsᴄʀɪᴘᴛɪᴏɴ") == ["primary"]
+
+    # subscription screen: USAGE / PLAN / Main Menu blue, Contact green
     ev = FakeCallbackEvent(b"sa:sub", sender_id=env.user_a)
     await env.bot.trigger("CallbackQuery", ev)
     rows = ev.edits[-1][1]
@@ -584,6 +626,16 @@ async def test_button_colours_match_purpose(env):
     assert plan and _btn_style(plan[0]) == "primary"
     assert main and _btn_style(main[0]) == "primary"
 
+    # plans screen: six plan buttons green (request plan), back red
+    ev = FakeCallbackEvent(b"sa:plans", sender_id=env.user_a)
+    await env.bot.trigger("CallbackQuery", ev)
+    rows = ev.edits[-1][1]
+    plan_btns = [b for row in rows for b in row
+                 if _btn_text(b) and "$" in _btn_text(b)]
+    assert len(plan_btns) == 6 and all(_btn_style(b) == "success" for b in plan_btns)
+    back = [b for row in rows for b in row if _btn_text(b) and "ʙᴀᴄᴋ ᴛᴏ" in _btn_text(b)]
+    assert back and _btn_style(back[0]) == "danger"
+
     # owner console tenant view: Approve green, Reject red, Assign green
     tid, _ = register_pending(env, NEW_USER)
     store_plan = store.get_plan_by_name("1 Month")
@@ -593,20 +645,26 @@ async def test_button_colours_match_purpose(env):
     rows = ev.edits[-1][1]
     approve = [b for row in rows for b in row if _btn_text(b) and "ᴀᴘᴘʀᴏᴠᴇ" in _btn_text(b)]
     reject = [b for row in rows for b in row if _btn_text(b) and "ʀᴇᴊᴇᴄᴛ" in _btn_text(b)]
-    assign = [b for row in rows for b in row if _btn_text(b) == "◈ 2 ᴍᴏɴᴛʜs"
-              or (_btn_text(b) and _btn_text(b).startswith("◈") and "ᴍᴏɴᴛʜ" in _btn_text(b))]
+    assign = [b for row in rows for b in row if _btn_text(b) and _btn_text(b).startswith("◈")
+              and "ᴍᴏɴᴛʜ" in _btn_text(b)]
     assert approve and _btn_style(approve[0]) == "success"
     assert reject and _btn_style(reject[0]) == "danger"
     assert assign and all(_btn_style(b) == "success" for b in assign)
 
-    # route hub: Delete Route red, the rest blue
+    # route hub: Delete Route + Reset red, Duplicate green, toggles blue
     assert db.add_forward_rule(SRC, TGT, tenant_id=tid)
     env.auth.invalidate()
     ev = FakeCallbackEvent(f"x10:rt:{SRC}:{TGT}".encode(), sender_id=NEW_USER)
     await env.bot.trigger("CallbackQuery", ev)
     rows = ev.edits[-1][1]
     delete = [b for row in rows for b in row if _btn_text(b) and "ᴅᴇʟᴇᴛᴇ ʀᴏᴜᴛᴇ" in _btn_text(b)]
+    reset = [b for row in rows for b in row if _btn_text(b) and "ʀᴇsᴇᴛ" in _btn_text(b)]
+    dup = [b for row in rows for b in row if _btn_text(b) and "ᴅᴜᴘʟɪᴄᴀᴛᴇ" in _btn_text(b)]
+    routes_back = [b for row in rows for b in row if _btn_text(b) and "ʀᴏᴜᴛᴇs" in _btn_text(b)]
     assert delete and _btn_style(delete[0]) == "danger"
+    assert reset and _btn_style(reset[0]) == "danger"
+    assert dup and _btn_style(dup[0]) == "success"
+    assert routes_back and all(_btn_style(b) == "primary" for b in routes_back)
 
 
 @pytest.mark.asyncio

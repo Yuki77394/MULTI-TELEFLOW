@@ -20,16 +20,22 @@ wizards, command replies and notifications.
     ``bg_success``) and the native user-profile button
     (``InlineButtonTypeUserProfile``). ``Button`` maps them to
     ``style='primary' | 'success' | 'danger'`` and colours every button
-    consistently by purpose:
+    consistently by purpose, in strict RED > GREEN > BLUE priority:
 
-      BLUE (primary)  — navigation and informational actions (the default:
-                         menus, back buttons, toggles, settings screens)
-      GREEN (success) — positive actions and customer assistance
-                         (approve / activate / renew / trial / resume /
-                         unblock / contact owner / contact developer)
-      RED (danger)    — destructive or rejection actions
-                         (delete / remove / clear / deauthorize / reject /
-                         suspend / block / cancel subscription)
+      RED (danger)    — back, cancel and exit actions (Back, Back to …,
+                         Cancel, Stop, Reset), and destructive or rejection
+                         operations (delete / remove / clear / reject /
+                         suspend / block / deauthorize / terminate)
+      GREEN (success) — special, administrative and important actions:
+                         Owner Console, Contact Owner / Contact Developer,
+                         Approve, Activate, Renew, Trial, Resume, Unblock,
+                         Add / Join / Connect / Duplicate / Backup / Start
+                         Copy / Use as Source/Target, plan selection
+                         (purchase / request), Enable
+      BLUE (primary)  — ordinary navigation and information (the default:
+                         Main Menu, My Routes, My Channels, Usage, Status,
+                         Subscription, PLAN, Help, Refresh, pagination,
+                         view/detail screens, settings toggles and wizards)
 
     The colour is inferred from the label's own words (so the same purpose
     is ALWAYS the same colour on every screen) and can be overridden with
@@ -220,20 +226,34 @@ class _Buttons:
     DANGER = "danger"          # red — destructive / rejection actions
 
     # Label words that carry a purpose — a button with the same purpose gets
-    # the same colour on every screen, automatically.
-    _DANGER_WORDS = ("delete", "remove", "clear", "reject", "suspend", "block ",
-                     "deauthorize", "terminate", "cancel sub")
+    # the same colour on every screen, automatically. Matched on whole words
+    # (so "Backup" is not "back", "Unblock" is not "block") and checked in
+    # strict priority order: RED (back / cancel / exit / destructive) first,
+    # then GREEN (special, administrative and important actions), else BLUE.
+    _DANGER_WORDS = ("back", "cancel", "stop", "exit", "close", "abort",
+                     "discard", "delete", "remove", "clear", "reject",
+                     "suspend", "deauthorize", "terminate", "reset")
     _SUCCESS_WORDS = ("approve", "activate", "renew", "trial", "resume",
-                      "unblock", "contact owner", "contact developer")
+                      "unblock", "add", "join", "connect", "duplicate",
+                      "backup", "enable")
+    _SUCCESS_PHRASES = ("contact owner", "contact developer", "owner console",
+                        "start copy", "use as source", "use as target")
+    # The repository's own destructive lead symbols (bare "⊘ …" / "✗ …"
+    # delete buttons whose labels carry no keyword).
+    _DANGER_MARKS = ("⊘", "✗")
 
     @classmethod
     def infer_style(cls, text):
-        """The purpose colour for a button label (primary when neither
-        positive nor destructive)."""
-        t = (text or "").lower()
-        if any(w in t for w in cls._DANGER_WORDS):
+        """The purpose colour for a button label: RED for back / cancel /
+        exit / destructive operations, GREEN for special, administrative
+        and important actions, BLUE for ordinary navigation and information."""
+        t = (text or "").strip()
+        tl = t.lower()
+        words = set(re.split(r"\W+", tl))
+        if (words & set(cls._DANGER_WORDS) or t.startswith(cls._DANGER_MARKS)):
             return cls.DANGER
-        if any(w in t for w in cls._SUCCESS_WORDS):
+        if (words & set(cls._SUCCESS_WORDS)
+                or any(p in tl for p in cls._SUCCESS_PHRASES)):
             return cls.SUCCESS
         return cls.PRIMARY
 

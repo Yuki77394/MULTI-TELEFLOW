@@ -289,7 +289,8 @@ def plans_view(plans=None):
     for p in plans:
         price = p.get("price_note") or "—"
         rows.append([Button.inline(f"◆ {p['name']} — {price}",
-                                   f"sa:plan:{p['id']}".encode())])
+                                   f"sa:plan:{p['id']}".encode(),
+                                   style=Button.SUCCESS)])     # request plan
     lines.append("_Selecting a plan does not activate it — the developer "
                  "activates your subscription manually after purchase._")
     rows.append([Button.inline("◫ Back to Subscription", b"sa:sub")])
