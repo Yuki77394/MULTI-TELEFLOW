@@ -87,6 +87,11 @@ PROMPTS = {
                   "_Photos, videos, GIFs, audio, voice, round video, stickers and documents up to 20 MB._", None),
     "clone_count": ("⇊ How many recent messages should be copied?\nSend a number from `1` to "
                     f"`{_ext.MAX_CLONE}`.", None),
+    "chan_connect": ("⊕ **Join Channel**\n\nSend the channel's **invite link** "
+                     "(`https://t.me/+…`), its **@username** (public channels only) or its "
+                     "**ID**.\n\nThe TeleFlow account joins the channel and saves it under "
+                     "☰ My Channels for your routes. Private channels have no username — "
+                     "ask one of its admins for an invite link.\n\n_(/cancel to abort)_", None),
 }
 
 
@@ -140,33 +145,121 @@ def _guard_route(ctx, state):
 
 # ─── steps ─────────────────────────────────────────────────────────────────
 
+async def _resolve_chat_or_invite(client, ctx, text):
+    """Resolve a route side from ANY customer input.
+
+    Returns (chat_id, ConnectResult|None); (None, ConnectResult) when an invite
+    link was given but could not be connected (``res.message`` explains why).
+    Invite links make the shared account join the channel (core.utils.connect_chat);
+    IDs and @usernames keep the original resolve_chat behaviour."""
+    from core.utils import connect_chat, INVITE_LINK_RE
+    if INVITE_LINK_RE.search(text or ""):
+        res = await connect_chat(client, text)
+        if not res.ok:
+            return None, res
+        if ctx is not None and not ctx.legacy and ctx.tenant_id is not None:
+            from saas import store
+            store.add_channel(ctx.tenant_id, res.chat_id, res.title, res.kind, res.origin)
+        return res.chat_id, res
+    return await resolve_chat(client, text), None          # module-level (tests patch it)
+
+
+def _connected_note(res):
+    if res is None:
+        return ""
+    return f"\n✓ Connected “{res.title}” — the TeleFlow account " \
+           f"{'is already a member' if res.already_member else 'joined'}."
+
+
 async def _step_rt_add_source(event, state, text, ctx):
     from core.client import client
-    state["new_source"] = await resolve_chat(client, text)
+    source_id, conn = await _resolve_chat_or_invite(client, ctx, text)
+    if source_id is None:
+        await event.respond(f"✗ **Could not connect that channel.**\n\n▲ {conn.message}\n\n"
+                            "_Send another invite link, @username or ID, or /cancel._")
+        return
+    state["new_source"] = source_id
+
+    # "◎ Use as Target" preset: the target is already known → create the route
+    preset = state.get("preset_target")
+    if preset is not None:
+        await _finish_route(event, state, ctx, source_id, preset)
+        return
+
     state["step"] = "rt_add_target"
-    await event.respond(f"✓ Source: `{state['new_source']}`\n\nNow send the **Target** chat ID or @username "
-                        f"(_/cancel to abort_).")
+    await event.respond(f"✓ Source: `{source_id}`{_connected_note(conn)}\n\nNow send the "
+                        "**Target** chat ID, @username or invite link (_/cancel to abort_).")
 
 
-async def _step_rt_add_target(event, state, text, ctx):
-    from core.client import client
+async def _finish_route(event, state, ctx, source, target):
+    """Create the route from a resolved source/target pair and report."""
     from assistant.callbacks import get_chat_name
     from saas import routes_service
-    target = await resolve_chat(client, text)
-    source = state["new_source"]
-
-    result = await routes_service.create_route(ctx, client, source, target)
+    result = await routes_service.create_route(ctx, _shared_client(), source, target)
     if not result.ok:
-        await _finish(event, "✗ **Route not created.**\n\n" + "\n".join(result.lines or [result.message]),
-                      None)
+        await _finish(event, "✗ **Route not created.**\n\n"
+                      + "\n".join(result.lines or [result.message]), None)
         return
-    src_name, tgt_name = await get_chat_name(client, source), await get_chat_name(client, target)
+    src_name, tgt_name = await get_chat_name(_shared_client(), source), \
+        await get_chat_name(_shared_client(), target)
     lines = [f"✓ **Route created!**\n\n◆ {src_name} (`{source}`)\n◎ {tgt_name} (`{target}`)\n"]
     if result.lines:
         lines.append("\n".join(result.lines))
     lines.append("\nOpen it to configure forwarding, filters and more.")
     await _finish(event, "\n".join(lines),
                   [[Button.inline("◆ Open Route", f"{PREFIX}rt:{source}:{target}".encode())]])
+
+
+def _shared_client():
+    from core.client import client
+    return client
+
+
+async def _step_rt_add_target(event, state, text, ctx):
+    target, conn = await _resolve_chat_or_invite(_shared_client(), ctx, text)
+    if target is None:
+        await event.respond(f"✗ **Could not connect that channel.**\n\n▲ {conn.message}\n\n"
+                            "_Send another invite link, @username or ID, or /cancel._")
+        return
+    source = state["new_source"]
+    if conn is not None:
+        await event.respond(_connected_note(conn).lstrip("\n"))
+    await _finish_route(event, state, ctx, source, target)
+
+
+async def _step_chan_connect(event, state, text, ctx):
+    """⊕ Join Channel: connect one channel with the shared account and remember
+    it for the tenant. Keeps the wizard open on failure so the user can retry."""
+    from core.utils import connect_chat
+    res = await connect_chat(_shared_client(), text)
+    if not res.ok:
+        await event.respond(f"✗ **Could not connect that channel.**\n\n▲ {res.message}\n\n"
+                            "_Send another invite link, @username or ID, or /cancel._")
+        return
+    if ctx is not None and not ctx.legacy and ctx.tenant_id is not None:
+        from saas import store
+        store.add_channel(ctx.tenant_id, res.chat_id, res.title, res.kind, res.origin)
+        store.audit(ctx.tenant_id, ctx.telegram_id, "channel.connected", entity_type="channel",
+                    entity_id=res.chat_id, details=f"{res.kind} via {res.origin}")
+    kind_label = "group" if res.kind == "group" else "channel"
+    lines = [
+        f"✓ **Connected: {res.title}**",
+        "",
+        f"◆ Type: {kind_label}",
+        f"◎ ID: `{res.chat_id}`",
+        f"▸ The TeleFlow account {'is already a member of' if res.already_member else 'has joined'} "
+        f"this {kind_label}.",
+        "",
+        "It is saved under ☰ My Channels. To post into a target channel, grant the account "
+        "**Post Messages** rights there.",
+    ]
+    rows = [
+        [Button.inline("◆ Use as Source", f"sa:chsrc:{res.chat_id}".encode()),
+         Button.inline("◎ Use as Target", f"sa:chtgt:{res.chat_id}".encode())],
+        [Button.inline("☰ My Channels", b"sa:channels"),
+         Button.inline("⊕ Connect Another", b"sa:join")],
+    ]
+    await _finish(event, "\n".join(lines), rows)
 
 
 async def _step_rt_dup(event, state, text, ctx):
@@ -389,5 +482,5 @@ STEPS = {
     "rt_add_source": _step_rt_add_source, "rt_add_target": _step_rt_add_target, "rt_dup": _step_rt_dup,
     "delay": _step_delay, "kw_add": _step_kw_add, "sd_add": _step_sd_add, "link_to": _step_link_to,
     "btn_label": _step_btn_label, "btn_url": _step_btn_url, "mrep_file": _step_mrep_file,
-    "clone_count": _step_clone_count,
+    "clone_count": _step_clone_count, "chan_connect": _step_chan_connect,
 }

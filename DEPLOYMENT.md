@@ -67,7 +67,11 @@ On start the bot:
 
 Open a chat with your bot and press **/start** — as the owner you get the
 workspace menu **plus the ♛ Owner Console**. Any other user that starts the
-bot is registered as a customer (see `SAAS_AUTO_REGISTER`).
+bot is registered as a customer with **no subscription** (status *Pending*,
+see `SAAS_AUTO_REGISTER`). They can already connect channels with
+**⊕ Join Channel** (invite link / @username), but cannot create routes until
+you approve a plan. Set `OWNER_USERNAME` so the ✉ Contact Owner button in
+their Subscription screen opens a direct chat with you.
 
 ## 5. Deployment (separate environment)
 
@@ -123,8 +127,10 @@ WantedBy=multi-user.target
 
 | Task | How |
 |---|---|
-| Add a customer | they press /start on the bot (auto-registration) or you invite them |
-| Renew a subscription | ♛ Owner Console → Customers → customer → ↺ Renew 30d (or ◷ Trial 7d) |
+| Add a customer | they press /start on the bot (auto-registration) or you invite them — they start **Pending** with no plan |
+| Approve / assign a plan | ♛ Owner Console → Customers → customer → ▸ Approve 30d, ◷ Trial 7d or ◈ Assign <plan> |
+| Renew a subscription | ♛ Owner Console → Customers → customer → ↺ Renew 30d |
+| Subscription requests | the customer's ✉ Contact Owner button opens your chat (or relays a request to you) |
 | Suspend a customer | Owner Console → customer → ▮▮ Suspend (routes pause, data preserved) |
 | Block a user | Owner Console → ♙ Users → ⊘ Block |
 | Watch activity | Owner Console → ❱ Recent Logs (audit trail) |

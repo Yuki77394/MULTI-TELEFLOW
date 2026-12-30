@@ -97,6 +97,7 @@ therefore a **deployment rollback, not a data rollback**:
 | Message mappings | kept unchanged |
 | History jobs | kept; tenant column added |
 | Super users | kept; mapped to owner tenant as members |
+| Connected channels (`saas_channels`) | new tenant-scoped registry filled by ⊕ Join Channel; nothing to migrate |
 | Nothing is deleted at any point | ✔ |
 
 ## Switching the live deployment over (when you are ready)

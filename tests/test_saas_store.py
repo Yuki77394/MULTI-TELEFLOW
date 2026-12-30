@@ -138,13 +138,23 @@ def test_saas_backup_restore_roundtrip(saas):
     assert any(l["action"] == "before.backup" for l in store.get_audit_logs(saas.tenant_a))
 
 
-def test_trial_registration(saas, monkeypatch):
-    """SAAS_TRIAL_DAYS > 0 → new customers start on a trial subscription."""
-    monkeypatch.setattr("config.SAAS_TRIAL_DAYS", 7)
-    from saas import auth
-    auth.register_customer(5150, username="dave", first_name="Dave")
+def test_registration_never_grants_a_subscription(saas):
+    """A newly registered customer holds NO entitlement: the subscription row is
+    'pending' and nothing is active until the owner approves."""
+    saas.auth.register_customer(5150, username="dave", first_name="Dave")
     memberships = store.memberships_of_user(5150)
     assert memberships
-    sub = store.get_active_subscription(memberships[0]["tenant_id"])
-    assert sub["status"] == "trial"
-    assert sub["current_period_end"] > int(time.time())
+    tid = memberships[0]["tenant_id"]
+    assert store.get_active_subscription(tid) is None            # nothing active / trial
+    latest = store.latest_subscription(tid)
+    assert latest["status"] == "pending"
+    assert latest["current_period_end"] is None
+    ok, reason = subscriptions.effective_state(tid)
+    assert not ok
+    # the plan row is only a *proposal* of what the owner may assign
+    assert store.get_plan(latest["plan_id"])["name"] == "Starter"
+    # only the owner's mechanism grants access
+    subscriptions.renew_subscription(tid, days=30, actor_user_id=saas.owner_tg)
+    assert store.get_active_subscription(tid)["status"] == "active"
+    ok, _ = subscriptions.effective_state(tid)
+    assert ok

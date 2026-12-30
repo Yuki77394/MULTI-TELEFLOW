@@ -576,13 +576,14 @@ def register(bot_client):
             await show_status(event)
 
         elif data == b"menu:join":
-            # joining chats with the SHARED account is an operator action
-            if not ctx.legacy and not ctx.platform_owner:
-                await event.answer("▲ Ask the operator to connect channels — see ❔ Help.",
-                                   alert=True)
-                return
-            from assistant.regex_conversation import join_chat_start
-            await join_chat_start(event)
+            if ctx.legacy:
+                from assistant.regex_conversation import join_chat_start
+                await join_chat_start(event)
+            else:
+                # SaaS: the tenant-bound Join Channel wizard (the channel is
+                # resolved, joined with the shared account and remembered)
+                from assistant.x10_conversation import begin
+                await begin(event, "chan_connect")
 
         elif data == b"menu:chats_src":
             await show_source_chats(event)

@@ -33,6 +33,7 @@ USER_BLOCKED = "blocked"
 ROLE_OWNER = "owner"               # platform operator
 ROLE_CUSTOMER = "customer"
 
+SUB_PENDING = "pending"          # registered, waiting for the owner to approve/assign a plan
 SUB_TRIAL = "trial"
 SUB_ACTIVE = "active"
 SUB_EXPIRED = "expired"
@@ -123,12 +124,21 @@ CREATE TABLE IF NOT EXISTS saas_meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS saas_channels (
+    tenant_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    title TEXT,
+    kind TEXT NOT NULL DEFAULT 'channel',
+    origin TEXT NOT NULL DEFAULT 'invite',
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, chat_id)
+);
 """
 
 # Mongo collections with their key fields (documents mirror the SQL columns).
 SAAS_COLLECTIONS = ("saas_tenants", "saas_users", "saas_memberships", "saas_plans",
                     "saas_subscriptions", "saas_audit_logs", "saas_onboarding",
-                    "saas_channel_checks", "saas_meta")
+                    "saas_channel_checks", "saas_meta", "saas_channels")
 
 
 def init_saas_schema():
@@ -148,6 +158,7 @@ def init_saas_schema():
         mdb.saas_onboarding.create_index("tenant_id", unique=True)
         mdb.saas_channel_checks.create_index([("tenant_id", 1), ("chat_id", 1)])
         mdb.saas_meta.create_index("key", unique=True)
+        mdb.saas_channels.create_index([("tenant_id", 1), ("chat_id", 1)], unique=True)
         return
     conn = sqlite3.connect(_db.DB_PATH, timeout=10)
     try:
@@ -473,8 +484,7 @@ def ensure_default_plans():
     if not get_plan_by_name("Internal"):
         create_plan("Internal", max_routes=10 ** 6, active=True)
     if not get_plan_by_name(_default_plan_name()):
-        create_plan(_default_plan_name(), max_routes=_default_max_routes(),
-                    trial_days=max(0, _saas_trial_days()), active=True)
+        create_plan(_default_plan_name(), max_routes=_default_max_routes(), active=True)
 
 
 def _default_plan_name():
@@ -488,14 +498,6 @@ def _default_max_routes():
         return int(getattr(config, "SAAS_DEFAULT_MAX_ROUTES", 3))
     except Exception:
         return 3
-
-
-def _saas_trial_days():
-    import config
-    try:
-        return int(getattr(config, "SAAS_TRIAL_DAYS", 0))
-    except Exception:
-        return 0
 
 
 def create_plan(name, max_routes=3, trial_days=0, price_note=None, active=True):
@@ -799,6 +801,78 @@ def latest_channel_checks(tenant_id, limit=20):
                             f"WHERE tenant_id=? ORDER BY id DESC LIMIT ?",
                             (int(tenant_id), limit)).fetchall()
         return [dict(zip(keys, r)) for r in rows]
+    finally:
+        conn.close()
+
+
+# ─── connected channels (tenant-scoped registry) ───────────────────────────
+
+def add_channel(tenant_id, chat_id, title=None, kind="channel", origin="invite") -> bool:
+    """Remember a channel the shared account joined / is a member of, for one
+    tenant. Upsert: re-connecting refreshes title/kind/origin."""
+    now = _now()
+    if _db.is_mongo_active:
+        _db.mongo_db.saas_channels.update_one(
+            {"tenant_id": int(tenant_id), "chat_id": int(chat_id)},
+            {"$set": {"title": title, "kind": kind, "origin": origin, "added_at": now}},
+            upsert=True)
+        return True
+    conn = sqlite3.connect(_db.DB_PATH, timeout=10)
+    try:
+        conn.execute("""INSERT INTO saas_channels (tenant_id, chat_id, title, kind, origin, added_at)
+                        VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(tenant_id, chat_id) DO UPDATE SET
+                          title=excluded.title, kind=excluded.kind, origin=excluded.origin,
+                          added_at=excluded.added_at""",
+                     (int(tenant_id), int(chat_id), title, kind, origin, now))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def list_channels(tenant_id):
+    """The tenant's connected channels (never another tenant's)."""
+    if _db.is_mongo_active:
+        return list(_db.mongo_db.saas_channels.find({"tenant_id": int(tenant_id)}, {"_id": 0})
+                    .sort("added_at", 1))
+    conn = sqlite3.connect(_db.DB_PATH, timeout=10)
+    try:
+        keys = ("tenant_id", "chat_id", "title", "kind", "origin", "added_at")
+        rows = conn.execute(f"SELECT {', '.join(keys)} FROM saas_channels WHERE tenant_id=? "
+                            f"ORDER BY added_at, chat_id", (int(tenant_id),)).fetchall()
+        return [dict(zip(keys, r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_channel(tenant_id, chat_id):
+    if _db.is_mongo_active:
+        return _db.mongo_db.saas_channels.find_one(
+            {"tenant_id": int(tenant_id), "chat_id": int(chat_id)}, {"_id": 0})
+    conn = sqlite3.connect(_db.DB_PATH, timeout=10)
+    try:
+        keys = ("tenant_id", "chat_id", "title", "kind", "origin", "added_at")
+        row = conn.execute(f"SELECT {', '.join(keys)} FROM saas_channels "
+                           f"WHERE tenant_id=? AND chat_id=?",
+                           (int(tenant_id), int(chat_id))).fetchone()
+        return dict(zip(keys, row)) if row else None
+    finally:
+        conn.close()
+
+
+def remove_channel(tenant_id, chat_id) -> bool:
+    """Forget a channel for one tenant (scoped: another tenant's entry is
+    never touched). This does not make the shared account leave the channel."""
+    if _db.is_mongo_active:
+        return _db.mongo_db.saas_channels.delete_one(
+            {"tenant_id": int(tenant_id), "chat_id": int(chat_id)}).deleted_count > 0
+    conn = sqlite3.connect(_db.DB_PATH, timeout=10)
+    try:
+        cur = conn.execute("DELETE FROM saas_channels WHERE tenant_id=? AND chat_id=?",
+                           (int(tenant_id), int(chat_id)))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 

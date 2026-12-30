@@ -284,3 +284,102 @@ python3 bot.py
 | 9 | Application runs independently in a separate environment | ✅ self-contained project, Docker/Heroku/systemd instructions |
 | 10 | Complete implementation available as a separate project | ✅ this isolated build |
 | 11 | Existing live TeleFlow deployment remains untouched | ✅ nothing outside this workspace was modified |
+
+---
+
+# Follow-up Fixes (2)
+
+## Fix A — Private channel joining restored
+
+**Root cause.** The SaaS build had made the original **Join Chat** button
+owner-only (`assistant/callbacks.py`, `menu:join`) and dropped it from the
+customer menu, so customers could only type a numeric ID — which Telegram
+never shows for private channels. The original `core/utils.perform_join()`
+also only returned a success string; it never resolved the joined channel's
+ID, so it could not feed route creation.
+
+**Fix.** `core/utils.connect_chat()` (next to the original `perform_join`,
+which is untouched) implements the Telegram-correct flow with the ONE shared
+account: `messages.checkChatInvite` first — if the account is already a
+member, `ChatInviteAlready` carries the channel and nothing is joined;
+otherwise `messages.importChatInvite` joins and its response carries the
+channel; public channels resolve by @username and join via
+`channels.joinChannel`; numeric IDs keep working. Expired / invalid /
+revoked links, flood waits and "private channel given by ID while not a
+member" each return a clear message. The resolved ID is stored per tenant in
+the new `saas_channels` registry.
+
+**Customer flow.** ⊕ **Join Channel** (menu + `menu:join`) → send invite link
+/ @username / ID → "✓ Connected: <title>" with ◆ Use as Source / ◎ Use as
+Target. ☰ **My Channels** lists the tenant's channels. The Add Route wizard
+accepts invite links for *both* source and target.
+
+## Fix B — No automatic subscription on registration
+
+**Root cause.** `saas/auth.py::register_customer()` created an **active**
+subscription on the default plan (or a trial when `SAAS_TRIAL_DAYS` was set)
+at registration time, without any owner action.
+
+**Fix.** Registration now creates only a `pending` subscription row (plan =
+default plan, as a proposal). `get_active_subscription()` ignores it, so
+`subscription_ok` is False: the customer cannot create or resume routes
+(Add Route / Use as Source / Use as Target are blocked with a clear alert),
+but can connect channels. Only the Owner Console grants access: ▸ Approve 30d,
+◷ Trial 7d, ◈ Assign <plan>, ↺ Renew 30d, ▮▮ Suspend, ⊘ Cancel — all
+audited, all refused for non-owners (tested). `SAAS_TRIAL_DAYS` was removed.
+
+**Subscription screen.** Shows the actual state — **Current Plan** (Free when
+nothing is active), **Subscription Status** (Pending / Not Subscribed /
+Active / Trial / Expired / Suspended / Cancelled), **Expiry Date** only when
+applicable, **Available Plans**, and a ✉ **Contact Owner** button: a
+`https://t.me/<owner>` link from `OWNER_USERNAME` (or resolved from
+`OWNER_ID` through the shared account), otherwise a button that relays the
+request to the owner. No username is hardcoded.
+
+## Files modified
+
+| File | Change |
+|---|---|
+| `core/utils.py` | `connect_chat()`, `ConnectResult`, `INVITE_LINK_RE` (new); `perform_join` unchanged |
+| `saas/store.py` | `SUB_PENDING`; `saas_channels` table/collection + `add_channel` / `list_channels` / `get_channel` / `remove_channel`; backup includes it; no automatic trial plan |
+| `saas/auth.py` | `register_customer()` creates a **pending** row, never an active/trial one |
+| `saas/authz.py` | clear "No active subscription" message for unapproved customers |
+| `saas/channel_auth.py` | not-a-member guidance points to ⊕ Join Channel / invite link |
+| `saas/dashboard_helpers.py` | rewritten `subscription_view` (plan / status / expiry / plans), `resolve_owner_username`, `contact_owner_rows`, `contact_request_text`; help + welcome texts |
+| `assistant/saas_dashboard.py` | actions `join`, `channels`, `chdel`, `chsrc`, `chtgt`, `contact`; `channels_view` |
+| `assistant/x10_conversation.py` | `chan_connect` step; `_resolve_chat_or_invite` (invite links in both route steps); "Use as Target" preset; `_finish_route` |
+| `assistant/x10_dashboard.py` | Add Route blocked without an entitlement |
+| `assistant/menu.py` | ⊕ Join Channel and ☰ My Channels on the customer menu |
+| `assistant/callbacks.py` | `menu:join` works for customers again (tenant-bound wizard) |
+| `assistant/owner_dashboard.py` | Approve / Assign-plan buttons, activation notification |
+| `config.py`, `.env.example` | `OWNER_USERNAME` added; `SAAS_TRIAL_DAYS` removed |
+| `README.md`, `DEPLOYMENT.md`, `MIGRATION.md` | behaviour documented |
+| `tests/conftest.py` | customers are approved by the owner in the fixture (as in production); wizard state reset |
+| `tests/test_saas_store.py`, `tests/test_saas_dashboard.py` | adapted to the pending/approval workflow |
+| `tests/test_channel_connect.py` (new), `tests/test_subscription_approval.py` (new) | 48 tests |
+
+## Database changes
+
+* New table / collection `saas_channels` (`tenant_id`, `chat_id`, `title`,
+  `kind`, `origin`, `added_at`; PK `(tenant_id, chat_id)`). Created
+  automatically on the next start by `init_saas_schema()` (idempotent).
+* New subscription status value `pending` (TEXT column — no schema change).
+* Nothing is migrated or deleted. Subscriptions that were auto-created by the
+  previous build remain in the database; cancel them from the Owner Console
+  if they were not intended.
+
+## Test results
+
+```
+318 passed, 2 skipped in 21.09s      (python3 -m pytest tests/ -q)
+```
+
+New: `test_channel_connect.py` — 22 tests (private invite join / already a
+member / expired / invalid links, public @username and t.me links, numeric
+IDs, private-by-ID without membership, the Join Channel wizard, My Channels
+isolation, Add Route with invite links on both sides, blocked without a
+subscription). `test_subscription_approval.py` — 26 tests (registration
+grants nothing, no route creation before approval, truthful subscription
+screen in Pending / Active / Expired states, Contact Owner link / lookup /
+relay, customers cannot approve themselves, owner approve / assign / extend /
+revoke). Most run on both SQLite and MongoDB.

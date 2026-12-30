@@ -106,8 +106,15 @@ async def test_subscription_screen(bot):
     await bot.bot.trigger("CallbackQuery", ev)
     assert ev.edits
     text, rows = ev.edits[-1]
-    assert "Subscription" in text and "Starter" in text
-    assert "Routes:" in text and "plan limit" in text
+    assert "Current Plan:** Starter" in text                 # the approved plan
+    assert "Subscription Status:** ● Active" in text
+    assert "Expiry Date:" in text                            # applicable for an active plan
+    assert "Available Plans" in text
+    data = rows_to_data(rows)
+    assert "sa:usage" in data and "x10:routes:0" in data
+    # Contact Owner: a relay button when the owner has no resolvable username
+    assert "sa:contact" in data
+    assert "sa:sub" not in data
 
 
 @pytest.mark.asyncio

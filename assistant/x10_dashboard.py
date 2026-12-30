@@ -874,6 +874,10 @@ async def h_wizard_cancel(event, args, ctx=None):
 
 
 async def h_route_add(event, args, ctx=None):
+    if ctx is not None and not ctx.legacy and not ctx.platform_owner and not ctx.subscription_ok:
+        await event.answer("▲ No active subscription — open ◫ Subscription and contact "
+                           "the owner to get a plan.", alert=True)
+        return
     from assistant.x10_conversation import begin
     await begin(event, "rt_add_source")
 

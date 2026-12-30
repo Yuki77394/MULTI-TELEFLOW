@@ -55,7 +55,11 @@ SAAS_CUSTOMER_BUTTONS = [
         Button.inline("⊕ Add Route",   b"x10:rtadd"),
     ],
     [
+        Button.inline("⊕ Join Channel", b"sa:join"),
         Button.inline("◫ Subscription", b"sa:sub"),
+    ],
+    [
+        Button.inline("☰ My Channels", b"sa:channels"),
         Button.inline("◉ Usage",        b"sa:usage"),
     ],
     [

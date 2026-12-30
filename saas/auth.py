@@ -169,8 +169,11 @@ async def _resolve_uncached(event, sender_id, register_unknown) -> AuthContext:
 
 
 def register_customer(telegram_id, username=None, first_name=None, name=None):
-    """Create a personal tenant + membership + default subscription for a new
-    customer. Returns the user row, or None when the user already existed."""
+    """Register a new customer: personal tenant + membership. The workspace
+    starts WITHOUT any entitlement — a ``pending`` subscription row records
+    that a plan still has to be approved/assigned by the platform owner
+    (Owner Console). No active or trial subscription is ever created here.
+    Returns the user row, or None when the user already existed."""
     if store.get_user(telegram_id):
         return None
     label = name or (first_name or username or f"customer {telegram_id}")
@@ -180,17 +183,10 @@ def register_customer(telegram_id, username=None, first_name=None, name=None):
     store.add_membership(telegram_id, tenant_id, role="admin")
     store.ensure_default_plans()
     plan = store.get_plan_by_name(_default_plan_name()) or store.create_plan(_default_plan_name())
-    trial_days = int(getattr(__import__("config"), "SAAS_TRIAL_DAYS", 0) or 0)
-    now = int(time.time())
-    if trial_days > 0:
-        store.create_subscription(tenant_id, plan["id"], status=store.SUB_TRIAL,
-                                  period_start=now, period_end=now + trial_days * 86400)
-    else:
-        store.create_subscription(tenant_id, plan["id"], status=store.SUB_ACTIVE,
-                                  period_start=now, period_end=None)
+    store.create_subscription(tenant_id, plan["id"], status=store.SUB_PENDING)
     store.set_onboarding(tenant_id, "welcome")
     store.audit(tenant_id, telegram_id, "customer.registered",
-                details=f"tenant #{tenant_id} created on plan {plan['name']}")
+                details=f"tenant #{tenant_id} created; subscription pending owner approval")
     invalidate(telegram_id)
     return user
 

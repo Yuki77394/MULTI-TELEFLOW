@@ -28,9 +28,9 @@ from core.typography import Button
 
 from saas import auth, store, subscriptions
 from saas.auth import PermissionDenied
-from saas.store import (SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_SUSPENDED, SUB_CANCELLED,
+from saas.store import (SUB_PENDING, SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_SUSPENDED, SUB_CANCELLED,
                         TENANT_ACTIVE, TENANT_SUSPENDED, TENANT_DISABLED, USER_ACTIVE, USER_BLOCKED)
-from saas.dashboard_helpers import SUB_STATES, fmt_period
+from saas.dashboard_helpers import SUB_STATES, fmt_period, available_plans
 
 PREFIX = "own:"
 TENANTS_PER_PAGE = 6
@@ -94,10 +94,11 @@ def tenants_view(tenants, page=0):
     return "\n".join(lines), rows
 
 
-def tenant_view(t, sub, plan, usage, members):
+def tenant_view(t, sub, plan, usage, members, plans=None):
     if not t:
         return "✗ **Customer not found.**", [[Button.inline("◄ Customers", b"own:tenants")]]
     sub_s = SUB_STATES.get(sub.get("status") if sub else None, "⊘ None")
+    entitled = bool(sub) and sub.get("status") in (SUB_TRIAL, SUB_ACTIVE)
     status = {TENANT_ACTIVE: "● active", TENANT_SUSPENDED: "▮▮ suspended",
               TENANT_DISABLED: "⊘ disabled"}.get(t.get("status"), t.get("status"))
     member_ids = ", ".join(f"`{m['user_id']}`" for m in members) or "_none_"
@@ -113,12 +114,19 @@ def tenant_view(t, sub, plan, usage, members):
         f"♙ **Members:** {member_ids}",
         f"◷ **Created:** {datetime.datetime.fromtimestamp(int(t.get('created_at') or 0)).strftime('%Y-%m-%d')}",
     ]
+    approve = _b("↺ Renew 30d", "renew", t["id"], 30) if entitled \
+        else _b("▸ Approve 30d", "renew", t["id"], 30)
     rows = [
-        [_b("↺ Renew 30d", "renew", t["id"], 30), _b("◷ Trial 7d", "trial", t["id"], 7)],
+        [approve, _b("◷ Trial 7d", "trial", t["id"], 7)],
         [_b("▮▮ Suspend", "tsusp", t["id"]), _b("▸ Activate", "tact", t["id"])],
         [_b("⊘ Cancel sub", "tcancel", t["id"])],
-        [_b("☰ Customers", "tenants")],
     ]
+    # assign a specific plan (owner-only entitlement management)
+    for p in (plans if plans is not None else available_plans()):
+        if plan and p["id"] == plan.get("id") and entitled:
+            continue
+        rows.append([_b(f"◈ Assign {p['name']}", "assign", t["id"], p["id"])])
+    rows.append([_b("☰ Customers", "tenants")])
     return "\n".join(lines), rows
 
 
@@ -269,18 +277,38 @@ async def _dispatch(event, ctx, action, args):
         from saas import authz
         usage = await _to_thread(authz.tenant_route_usage, tid)
         members = await _to_thread(store.members_of_tenant, tid)
-        await _render(event, *tenant_view(t, sub, plan, usage, members))
+        plans = await _to_thread(available_plans)
+        await _render(event, *tenant_view(t, sub, plan, usage, members, plans))
 
     elif action in ("renew", "trial"):
         tid, days = int(args[0]), int(args[1]) if len(args) > 1 else 30
-        def _renew():
-            return subscriptions.renew_subscription(
-                tid, days=days, actor_user_id=ctx.telegram_id)
-        await _to_thread(_renew)
+        was_active = await _to_thread(store.get_active_subscription, tid) is not None
+        await _to_thread(subscriptions.renew_subscription, tid, days=days,
+                         actor_user_id=ctx.telegram_id)
+        sub = await _to_thread(store.get_active_subscription, tid)
+        plan = await _to_thread(store.get_plan, sub["plan_id"]) if sub else None
+        plan_name = plan["name"] if plan else "—"
+        verb = "renewed" if was_active else "activated"
         from saas import notifier
         await notifier.notify_tenant(
-            tid, f"✓ **Subscription renewed** for {days} days.\n▸ Your routes have been resumed.")
-        await event.answer(f"✓ Renewed {days}d")
+            tid, f"✓ **Subscription {verb}** — plan **{plan_name}** for {days} days.\n"
+                 f"▸ Your routes can now be created and resumed.")
+        await event.answer(f"✓ {verb.title()} {plan_name} {days}d")
+        await _dispatch(event, ctx, "tenant", [str(tid)])
+
+    elif action == "assign":
+        tid, pid = int(args[0]), int(args[1])
+        plan = await _to_thread(store.get_plan, pid)
+        if not plan or not plan.get("is_active"):
+            await event.answer("✗ Unknown plan", alert=True)
+            return
+        await _to_thread(subscriptions.renew_subscription, tid, days=30, plan_id=pid,
+                         actor_user_id=ctx.telegram_id)
+        from saas import notifier
+        await notifier.notify_tenant(
+            tid, f"✓ **Subscription activated** — plan **{plan['name']}** for 30 days.\n"
+                 f"▸ Your routes can now be created and resumed.")
+        await event.answer(f"✓ Assigned {plan['name']} 30d")
         await _dispatch(event, ctx, "tenant", [str(tid)])
 
     elif action == "tsusp":

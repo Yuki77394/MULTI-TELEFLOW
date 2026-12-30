@@ -90,12 +90,14 @@ async def check_source(client, chat_id) -> ChannelCheckResult:
         if is_channel:
             return ChannelCheckResult(
                 True, "readable public channel, but the TeleFlow account is NOT a member — "
-                      "add it as a subscriber or forwarding will not trigger",
+                      "connect it with ⊕ Join Channel (send its @username or invite link) "
+                      "or forwarding will not trigger",
                 warnings=["not a member: updates may not arrive"])
         return ChannelCheckResult(True, "readable chat")
     except Exception as e:
-        return ChannelCheckResult(False, f"no access to the channel ({_short_err(e)}) — "
-                                         "add the TeleFlow account to the source channel first")
+        return ChannelCheckResult(False, f"no access to this channel ({_short_err(e)}) — "
+                                         "the TeleFlow account is not a member. Use ⊕ Join Channel and "
+                                         "send the channel's invite link (https://t.me/+…) first")
 
 
 async def check_target(client, chat_id) -> ChannelCheckResult:

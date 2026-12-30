@@ -28,12 +28,17 @@ async def require_authenticated(ctx: AuthContext) -> None:
 
 
 async def require_subscription(ctx: AuthContext) -> None:
-    """For operations that create/activate resources (add route, resume)."""
+    """For operations that need an entitlement (create/activate routes,
+    history copying). A freshly registered customer has none until the owner
+    approves a plan."""
     await require_authenticated(ctx)
     if _saas_on(ctx) and not ctx.platform_owner and not ctx.subscription_ok:
         sub = ctx.subscription
-        state = sub.get("status") if sub else "no subscription"
-        raise PermissionDenied(f"subscription {state} — routes are paused until renewal")
+        if sub is None:
+            raise PermissionDenied("No active subscription — open ◫ Subscription and "
+                                   "contact the owner to get a plan")
+        raise PermissionDenied(f"subscription {sub.get('status')} — routes are paused "
+                               "until the owner renews it")
 
 
 async def require_platform_owner(ctx: AuthContext) -> None:

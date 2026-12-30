@@ -26,6 +26,12 @@ if OWNER_ID:
     except ValueError:
         pass
 
+# Owner's Telegram @username (with or without @). Shown as the "Contact Owner"
+# link in the customer subscription screen. Optional: when empty the bot looks
+# the username up from OWNER_ID through the shared account, and otherwise
+# relays subscription requests to the owner directly.
+OWNER_USERNAME = os.getenv("OWNER_USERNAME", "").strip().lstrip("@")
+
 # Bot Token for Assistant
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
@@ -44,13 +50,11 @@ def _flag(name, default):
 
 SAAS_ENABLED = _flag("SAAS_ENABLED", "true")
 
-# Automatically create a tenant + trial subscription when an unknown Telegram
-# user starts the bot (the manual-onboarding flow of the specification).
-# With false, unknown users receive the welcome text but no tenant.
+# Automatically create a workspace (tenant) when an unknown Telegram user
+# starts the bot. The workspace starts WITHOUT a subscription ("Pending"):
+# only the owner approves, assigns or extends plans (Owner Console).
+# false = invite-only.
 SAAS_AUTO_REGISTER = _flag("SAAS_AUTO_REGISTER", "true")
-
-# Days of trial a freshly registered customer gets (0 = start active).
-SAAS_TRIAL_DAYS = int(os.getenv("SAAS_TRIAL_DAYS", "0") or 0)
 
 # Name and route limit of the default plan every new customer starts on.
 SAAS_DEFAULT_PLAN = os.getenv("SAAS_DEFAULT_PLAN", "Starter").strip() or "Starter"
