@@ -5,7 +5,7 @@ Customer-facing SaaS screens, dispatched on the ``sa:`` callback prefix:
 
   sa:sub          subscription status (actual plan, state, expiry, requested
                   plan, ✉ Contact Owner)
-  sa:plans        ◆ Subscription Plans — one button per purchasable plan
+  sa:plans        ◆ Subscription Plans screen — one button per plan
   sa:plan:<id>    purchase instructions for the selected plan (records the
                   pending request; NEVER activates the subscription)
   sa:usage[:days] usage stats                      sa:help   onboarding help
@@ -27,7 +27,8 @@ from core.typography import Button
 
 from saas import auth, store, subscriptions
 from saas.dashboard_helpers import (subscription_view, usage_view, help_view,
-                                    plans_view, purchase_view)
+                                    plans_view, purchase_view,
+                                    contact_owner_rows, contact_developer_rows)
 from saas.auth import PermissionDenied
 
 PREFIX = "sa:"
@@ -101,7 +102,8 @@ def register(bot_client):
 
 async def _dispatch(event, ctx, action, args, text):
     if action == "sub":
-        await _render(event, *subscription_view(ctx))
+        contact = await contact_owner_rows()
+        await _render(event, *subscription_view(ctx, contact_rows=contact))
 
     elif action == "usage":
         days = int(args[0]) if args else 7
@@ -131,7 +133,8 @@ async def _dispatch(event, ctx, action, args, text):
             subscriptions.request_plan, ctx.tenant_id, pid, ctx.telegram_id)
         if changed:
             await _notify_owner_request(ctx, plan, duration_days(plan))
-        await _render(event, *purchase_view(plan))
+        contact = await contact_developer_rows()
+        await _render(event, *purchase_view(plan, contact_rows=contact))
 
     # ── channels: connect / list / use ─────────────────────────────────────
     elif action == "join":

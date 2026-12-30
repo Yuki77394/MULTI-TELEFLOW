@@ -49,6 +49,11 @@ def _fresh_globals(db):
         _saas_health.clear()
     except Exception:
         pass
+    try:                                   # owner profile-id lookup cache
+        from saas import dashboard_helpers as _dh
+        _dh.clear_owner_profile_cache()
+    except Exception:
+        pass
     try:                                   # open wizards must never leak across tests
         import assistant.x10_conversation as _wiz, assistant.regex_conversation as _legacy_wiz
         _wiz.x10_state.clear()

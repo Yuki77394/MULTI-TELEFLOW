@@ -48,8 +48,9 @@ PREFIX = "own:"
 TENANTS_PER_PAGE = 6
 
 
-def _b(label, action, *args):
-    return Button.inline(label, (PREFIX + ":".join([action] + [str(a) for a in args])).encode())
+def _b(label, action, *args, style=None):
+    return Button.inline(label, (PREFIX + ":".join([action] + [str(a) for a in args])).encode(),
+                         style=style)
 
 
 async def _to_thread(fn, *a, **kw):
@@ -116,7 +117,7 @@ def requests_view(entries):
     rows = []
     if not entries:
         lines.append("_No pending requests. Customers create them from "
-                     "◫ Subscription → ◆ Subscription Plans._")
+                     "◫ Subscription → ◆ PLAN._")
     for t, sub, plan in entries:
         name = plan.get("name") if plan else "—"
         price = f" ({plan['price_note']})" if plan and plan.get("price_note") else ""
@@ -173,11 +174,13 @@ def tenant_view(t, sub, plan, usage, members, plans=None, pending=None, pending_
     rows.append([_b("▮▮ Suspend", "tsusp", t["id"]), _b("▸ Activate", "tact", t["id"])])
     rows.append([_b("⊘ Cancel sub", "tcancel", t["id"])])
     # assign a specific plan (owner-only entitlement management), two per row
+    # — green: assigning a plan activates it for the customer
     assign = []
     for p in (plans if plans is not None else available_plans()):
         if plan and p["id"] == plan.get("id") and entitled and not pending:
             continue
-        assign.append(_b(f"◈ {p['name']}", "assign", t["id"], p["id"]))
+        assign.append(_b(f"◈ {p['name']}", "assign", t["id"], p["id"],
+                         style=Button.SUCCESS))
         if len(assign) == 2:
             rows.append(assign)
             assign = []

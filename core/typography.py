@@ -15,6 +15,27 @@ wizards, command replies and notifications.
   * Inline buttons are plain text in Telegram (bold is impossible there), so
     their labels only get the small caps: ``Button`` is a drop-in for
     ``telethon.Button`` that applies ``small_caps`` to every inline label.
+  * Button COLOURS.  Telethon ≥ 1.46 exposes Telegram's button styling
+    (``KeyboardButtonStyle``: ``bg_primary`` / ``bg_danger`` /
+    ``bg_success``) and the native user-profile button
+    (``InlineButtonTypeUserProfile``). ``Button`` maps them to
+    ``style='primary' | 'success' | 'danger'`` and colours every button
+    consistently by purpose:
+
+      BLUE (primary)  — navigation and informational actions (the default:
+                         menus, back buttons, toggles, settings screens)
+      GREEN (success) — positive actions and customer assistance
+                         (approve / activate / renew / trial / resume /
+                         unblock / contact owner / contact developer)
+      RED (danger)    — destructive or rejection actions
+                         (delete / remove / clear / deauthorize / reject /
+                         suspend / block / cancel subscription)
+
+    The colour is inferred from the label's own words (so the same purpose
+    is ALWAYS the same colour on every screen) and can be overridden with
+    ``style=`` at any call site. ``Button.user_profile(label, user_id)``
+    creates a native profile button that opens a user's Telegram profile
+    directly — no URL, no intermediate message.
   * ``fit`` widens the last line of a caption with invisible em spaces until
     the message is at least as wide as the widest row of buttons under it.
     ``AssistantClient`` (the Assistant Bot) applies it to every message it
@@ -189,11 +210,60 @@ MODE = _Mode()
 
 
 class _Buttons:
-    """Drop-in for ``telethon.Button``; ``inline`` labels get the small caps."""
+    """Drop-in for ``telethon.Button``: ``inline`` labels get the small caps
+    and every button gets its purpose colour (see the module docstring).
+    Requires Telethon >= 1.46 (KeyboardButtonStyle, InlineButtonTypeUserProfile)."""
 
-    @staticmethod
-    def inline(text, *args, **kwargs):
-        return _TelegramButton.inline(small_caps(text), *args, **kwargs)
+    # Telegram button styles (Bot API button styling)
+    PRIMARY = "primary"        # blue — navigation / information (default)
+    SUCCESS = "success"        # green — positive actions / customer assistance
+    DANGER = "danger"          # red — destructive / rejection actions
+
+    # Label words that carry a purpose — a button with the same purpose gets
+    # the same colour on every screen, automatically.
+    _DANGER_WORDS = ("delete", "remove", "clear", "reject", "suspend", "block ",
+                     "deauthorize", "terminate", "cancel sub")
+    _SUCCESS_WORDS = ("approve", "activate", "renew", "trial", "resume",
+                      "unblock", "contact owner", "contact developer")
+
+    @classmethod
+    def infer_style(cls, text):
+        """The purpose colour for a button label (primary when neither
+        positive nor destructive)."""
+        t = (text or "").lower()
+        if any(w in t for w in cls._DANGER_WORDS):
+            return cls.DANGER
+        if any(w in t for w in cls._SUCCESS_WORDS):
+            return cls.SUCCESS
+        return cls.PRIMARY
+
+    @classmethod
+    def _styled(cls, text, style):
+        """Resolve the effective style: an explicit style wins, otherwise the
+        label's purpose colour is used."""
+        return style or cls.infer_style(text)
+
+    @classmethod
+    def inline(cls, text, data=None, style=None, **kwargs):
+        return _TelegramButton.inline(small_caps(text), data,
+                                      style=cls._styled(text, style), **kwargs)
+
+    @classmethod
+    def url(cls, text, url=None, style=None, **kwargs):
+        # URL button labels pass through unchanged (historical behaviour —
+        # callers style them explicitly when needed)
+        return _TelegramButton.url(text, url,
+                                    style=cls._styled(text, style), **kwargs)
+
+    @classmethod
+    def user_profile(cls, text, user_id, style=None):
+        """Native Telegram user-profile button: opens the user's profile
+        directly from their numeric id — no URL button, no intermediate
+        message. Uses the raw InlineButtonTypeUserProfile constructor."""
+        return T.KeyboardInlineButton(
+            small_caps(text),
+            T.InlineButtonTypeUserProfile(int(user_id)),
+            style=_TelegramButton._get_style(cls._styled(text, style)))
 
     def __getattr__(self, name):
         return getattr(_TelegramButton, name)

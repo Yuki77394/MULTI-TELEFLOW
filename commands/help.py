@@ -31,7 +31,7 @@ def register(client):
             
             "✎ **Replacements, Regex \u0026 Header/Footer**\n"
             "• `/replace <src> \"<find>\" \"<replace>\"` - Add plain text replacement\n"
-            "  ↳ *Example:* `/replace @src_chan \"Win\" \"🔥 WIN 🔥\"`\n"
+            "  ↳ *Example:* `/replace @src_chan \"Win\" \"▲ WIN ▲\"`\n"
             "• `/replace_del <src> \"<find>\"` - Remove a plain replacement rule\n"
             "• `/replace_list <src>` - View all plain replacements for a source\n\n"
             "§ **Regex Rules (via Bot Commands)**\n"

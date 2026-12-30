@@ -56,8 +56,9 @@ def _h(item) -> str:
     return hashlib.sha1(str(item).encode("utf-8")).hexdigest()[:8]
 
 
-def _b(label, action, *args):
-    return Button.inline(label, (PREFIX + ":".join([action] + [str(a) for a in args])).encode())
+def _b(label, action, *args, style=None):
+    return Button.inline(label, (PREFIX + ":".join([action] + [str(a) for a in args])).encode(),
+                         style=style)
 
 
 def _on(v):
@@ -346,7 +347,8 @@ def buttons_view(route):
     for i, b in enumerate(route.buttons, 1):
         text.append(f"{i}. {b['label']} → {b['url']}")
         rows.append([_b("▲", "btmv", b["id"], -1), _b("▼", "btmv", b["id"], 1),
-                     _b("✎ Edit", "btedit", b["id"]), _b("⊘", "btdel", b["id"])])
+                     _b("✎ Edit", "btedit", b["id"]),
+                     _b("⊘", "btdel", b["id"], style=Button.DANGER)])
     rows.append([_b("⊕ Add Button", "btadd", s, t), _b("⊖ Remove All", "btclr", s, t)])
     rows.append([_b(f"Source buttons: {{{route.settings.get('src_buttons', 'keep_links')}}}", "srcbtn", s, t)])
     rows.append(_back("◄ Back to Route", "rt", s, t))

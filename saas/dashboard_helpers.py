@@ -13,15 +13,17 @@ as raw DB strings on the customer screens):
   EXPIRED   the period ended (paid-plan privileges are gone)
   REJECTED  the owner declined the request / stopped the subscription
 
-All owner-contact buttons (OWNER CONSOLE on the dashboard, ✉ Contact Owner
-on the subscription screen, ✉ Contact Developer on the purchase screen)
-share ONE mechanism: :func:`owner_chat_url` — the ``tg://user?id=OWNER_ID``
-deep link to the owner's private chat (HTTPS fallback).
+All owner-contact buttons (✉ Contact Owner and ♛ Owner Console at the top
+of the main menu, ✉ Contact Owner on the subscription screen, ✉ Contact
+Developer on the purchase screen) share ONE mechanism: the NATIVE Telegram
+user-profile button (:meth:`core.typography.Button.user_profile`) built from
+the configured ``OWNER_ID`` — it opens the owner's profile directly, with no
+URL button and no intermediate message.
 """
 import datetime
 import time
 
-from core.typography import Button, small_caps
+from core.typography import Button
 
 from saas import store
 from saas.store import (SUB_PENDING, SUB_TRIAL, SUB_ACTIVE, SUB_EXPIRED, SUB_REJECTED,
@@ -136,40 +138,80 @@ def subscription_line(tenant_id, with_plan=True):
 
 # ─── contact owner / developer (one mechanism everywhere) ──────────────────
 
-def owner_chat_url():
-    """Direct private-chat deep link to the configured bot owner.
+_owner_profile_id_cache = None
 
-    Primary: ``tg://user?id=<OWNER_ID>`` — generated from the numeric
-    OWNER_ID, no @username needed. HTTPS fallback ``https://t.me/<username>``
-    when OWNER_ID is configured as a username (or missing) and
-    OWNER_USERNAME is set. None when neither is configured — callers then
-    fall back to the in-bot relay (``sa:contact``).
-    """
+
+def clear_owner_profile_cache():
+    """Drop the cached owner-id lookup (test isolation)."""
+    global _owner_profile_id_cache
+    _owner_profile_id_cache = None
+
+
+def _cached_owner_profile_id():
+    """The owner's numeric id if it is already known without a lookup
+    (numeric OWNER_ID, or a previous successful username resolution)."""
     import config
     owner_id = getattr(config, "OWNER_ID", None)
     if isinstance(owner_id, int):
-        return f"tg://user?id={owner_id}"
-    username = (str(owner_id).strip().lstrip("@") if owner_id else "") or \
+        return owner_id
+    return _owner_profile_id_cache
+
+
+async def resolve_owner_profile_id():
+    """The owner's numeric Telegram id for the native profile buttons:
+    OWNER_ID when numeric, otherwise looked up from OWNER_ID/OWNER_USERNAME
+    through the shared account (cached). None when not configured or the
+    lookup fails — callers then fall back to the in-bot relay."""
+    global _owner_profile_id_cache
+    cached = _cached_owner_profile_id()
+    if cached is not None:
+        return cached
+    import config
+    username = (str(getattr(config, "OWNER_ID", None) or "").strip().lstrip("@")) or \
         (getattr(config, "OWNER_USERNAME", "") or "").strip().lstrip("@")
-    return f"https://t.me/{username}" if username else None
+    if not username:
+        return None
+    try:
+        from core.client import client
+        entity = await client.get_entity(username)
+        _owner_profile_id_cache = int(entity.id)
+        return _owner_profile_id_cache
+    except Exception:
+        return None
 
 
-def contact_owner_rows():
-    """The ✉ Contact Owner button: a direct deep link to the owner's private
-    chat — the same link behind OWNER CONSOLE and Contact Developer — or the
-    in-bot relay when the owner is not configured on this deployment."""
-    url = owner_chat_url()
-    if url:
-        return [[Button.url(small_caps("✉ Contact Owner"), url)]]
+def _profile_button(label, user_id, style=Button.SUCCESS):
+    """A native user-profile button (green — customer assistance)."""
+    return Button.user_profile(label, user_id, style=style)
+
+
+async def owner_contact_rows():
+    """The customers' direct line to the developer — ONE row at the top of
+    the main menu: ✉ Contact Owner and ♛ Owner Console open the owner's
+    Telegram profile natively. Single relay button when the owner is not
+    resolvable on this deployment."""
+    uid = await resolve_owner_profile_id()
+    if uid:
+        return [[_profile_button("✉ Contact Owner", uid),
+                 _profile_button("♛ Owner Console", uid)]]
     return [[Button.inline("✉ Contact Owner", b"sa:contact")]]
 
 
-def contact_developer_rows():
+async def contact_owner_rows():
+    """The ✉ Contact Owner button of the subscription screen: opens the
+    owner's profile natively; in-bot relay fallback."""
+    uid = await resolve_owner_profile_id()
+    if uid:
+        return [[_profile_button("✉ Contact Owner", uid)]]
+    return [[Button.inline("✉ Contact Owner", b"sa:contact")]]
+
+
+async def contact_developer_rows():
     """The ✉ Contact Developer button of the purchase screen: opens the
-    owner's (developer's) private Telegram chat; in-bot relay fallback."""
-    url = owner_chat_url()
-    if url:
-        return [[Button.url(small_caps("✉ Contact Developer"), url)]]
+    owner's (developer's) profile natively; in-bot relay fallback."""
+    uid = await resolve_owner_profile_id()
+    if uid:
+        return [[_profile_button("✉ Contact Developer", uid)]]
     return [[Button.inline("✉ Contact Developer", b"sa:contact")]]
 
 
@@ -184,7 +226,7 @@ def subscription_view(ctx, contact_rows=None):
     Shows the workspace's REAL state: the current plan (Free until a
     subscription is activated), one of the five clear subscription states,
     the expiry date when applicable and the requested plan while a request
-    is pending. ◆ My Routes was replaced by ◆ Subscription Plans — route
+    is pending. ◆ My Routes was replaced by ◆ PLAN — route
     management stays in the main dashboard.
     """
     snap = subscription_snapshot(ctx.tenant_id)
@@ -214,14 +256,14 @@ def subscription_view(ctx, contact_rows=None):
         lines.append("✓ Forwarding is enabled on your active routes.")
     else:
         lines.append("▲ Forwarding is **not enabled** on this workspace. Open "
-                     "◆ Subscription Plans below, choose a plan and contact "
+                     "◆ PLAN below, choose a plan and contact "
                      "the owner to activate it.")
 
     if contact_rows is None:
-        contact_rows = contact_owner_rows()
+        contact_rows = [[Button.inline("✉ Contact Owner", b"sa:contact")]]
     rows = [
         [Button.inline("◉ Usage", b"sa:usage"),
-         Button.inline("◆ Subscription Plans", b"sa:plans")],
+         Button.inline("◆ PLAN", b"sa:plans")],
         contact_rows[0],
         [Button.inline("◄ Main Menu", b"menu:back")],
     ]
@@ -272,7 +314,7 @@ def purchase_view(plan, contact_rows=None):
         "Click the button below to contact the developer."
     )
     if contact_rows is None:
-        contact_rows = contact_developer_rows()
+        contact_rows = [[Button.inline("✉ Contact Developer", b"sa:contact")]]
     rows = [contact_rows[0],
             [Button.inline("◀ Back to Plans", b"sa:plans")]]
     return text, rows
@@ -344,7 +386,7 @@ HELP_TEXT = (
     "4 ▸ Open the route to configure filters, text, buttons, sync — everything "
     "is optional.\n\n"
     "◫ Forwarding requires an active plan: see ◫ Subscription → "
-    "◆ Subscription Plans, then ✉ Contact Owner to purchase and activate it.\n\n"
+    "◆ PLAN, then ✉ Contact Owner to purchase and activate it.\n\n"
     "ℹ Only the permissions a feature needs are ever requested. Your data "
     "(routes, settings, mappings, statistics) is isolated to your workspace."
 )
@@ -362,7 +404,7 @@ async def tenant_welcome(event, ctx):
     """(text, rows) reply for an authenticated SaaS user pressing /start."""
     from assistant.menu import SAAS_MENU_TEXT, saas_menu_buttons
     from core.typography import fit
-    rows = saas_menu_buttons(ctx.platform_owner)
+    rows = await saas_menu_buttons(ctx.platform_owner)
     text = SAAS_MENU_TEXT
     if not ctx.platform_owner:
         # the dashboard communicates the workspace's subscription state
@@ -371,7 +413,7 @@ async def tenant_welcome(event, ctx):
                             "\n\n☞ **Choose an action:**")
     hint = None
     if not ctx.platform_owner and not ctx.subscription_ok:
-        hint = ("☞ **Next:** ◫ Subscription → ◆ Subscription Plans to choose a "
+        hint = ("☞ **Next:** ◫ Subscription → ◆ PLAN to choose a "
                 "plan, then ✉ Contact Owner to activate forwarding.\n\n"
                 "☞ **Choose an action:**")
     else:

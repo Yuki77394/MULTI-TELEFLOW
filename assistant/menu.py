@@ -1,7 +1,7 @@
 from telethon import events
 from core.logger import logger
 from core.permissions import is_authorized
-from core.typography import Button, fit, small_caps
+from core.typography import Button, fit
 
 async def is_bot_owner(event):
     """Legacy authorization check (owner + super users). Kept for the
@@ -75,31 +75,31 @@ SAAS_OWNER_CONSOLE_ROWS = [
 ]
 
 
-def _owner_contact_rows():
-    """Customers' direct line to the developer: the OWNER CONSOLE (and ✉
-    Contact Owner) buttons open the owner's private Telegram chat through
-    the tg://user?id=OWNER_ID deep link (https://t.me fallback) — never an
-    internal dashboard, never another bot. Empty when the owner is not
-    configured (the in-bot relay in ◫ Subscription still works)."""
-    from saas.dashboard_helpers import owner_chat_url
-    url = owner_chat_url()
-    if not url:
-        return []
-    return [[Button.url(small_caps("✉ Contact Owner"), url),
-             Button.url(small_caps("♛ Owner Console"), url)]]
+async def _owner_contact_rows():
+    """The customers' direct line to the developer — ONE row, at the TOP of
+    the main menu: ✉ Contact Owner and ♛ Owner Console are NATIVE
+    user-profile buttons that open the owner's Telegram profile directly
+    from OWNER_ID (no URL button, no intermediate message). When the owner
+    is not resolvable, a single relay button remains (sa:contact)."""
+    from saas.dashboard_helpers import owner_contact_rows
+    return await owner_contact_rows()
 
 
-def saas_menu_buttons(platform_owner: bool):
-    rows = [list(r) for r in SAAS_CUSTOMER_BUTTONS]
+async def saas_menu_buttons(platform_owner: bool):
+    """The workspace main-menu keyboard (async: the contact buttons resolve
+    the owner's numeric id). Customers get the contact pair ONCE, at the top;
+    the platform owner gets the administrative console instead."""
+    rows = []
+    if not platform_owner:
+        rows.extend(await _owner_contact_rows())
+    rows.extend([list(r) for r in SAAS_CUSTOMER_BUTTONS])
     if platform_owner:
         rows.extend([list(r) for r in SAAS_OWNER_CONSOLE_ROWS])
-    else:
-        rows.extend(_owner_contact_rows())
     return rows
 
 
-def saas_dashboard_text(platform_owner: bool):
-    rows = saas_menu_buttons(platform_owner)
+async def saas_dashboard_text(platform_owner: bool):
+    rows = await saas_menu_buttons(platform_owner)
     return fit(SAAS_MENU_TEXT, rows)
 
 
@@ -111,7 +111,7 @@ async def dashboard_reply(event):
         return dashboard_text(), MAIN_MENU_BUTTONS
     if not ctx.authorized:
         return None, None
-    return saas_dashboard_text(ctx.platform_owner), saas_menu_buttons(ctx.platform_owner)
+    return await saas_dashboard_text(ctx.platform_owner), await saas_menu_buttons(ctx.platform_owner)
 
 
 def register(bot_client):

@@ -66,6 +66,31 @@ def _btn_text(button):
     return getattr(button, "text", None) or getattr(getattr(button, "type", None), "text", None)
 
 
+def _btn_style(button):
+    """The colour style of a button: 'primary' / 'success' / 'danger'."""
+    style = getattr(button, "style", None) or getattr(getattr(button, "type", None), "style", None)
+    if style is None:
+        return None
+    if getattr(style, "bg_success", None):
+        return "success"
+    if getattr(style, "bg_danger", None):
+        return "danger"
+    if getattr(style, "bg_primary", None):
+        return "primary"
+    return None
+
+
+def _profile_buttons(rows):
+    """All native user-profile buttons of a keyboard."""
+    out = []
+    for row in rows or []:
+        for b in row:
+            t = getattr(b, "type", None) or getattr(getattr(b, "type", None), "type", None)
+            if getattr(t, "user_id", None) is not None:
+                out.append(b)
+    return out
+
+
 async def _async(v):
     return v
 
@@ -180,26 +205,30 @@ async def test_subscription_screen_expired_rejected_and_free_states(env):
     assert "not enabled" in text
 
 
-# ─── 3. Contact Owner / OWNER CONSOLE / Contact Developer deep link ────────
+# ─── 3. Contact Owner / OWNER CONSOLE / Contact Developer: native profile ──
 
 @pytest.mark.asyncio
-async def test_contact_owner_is_a_telegram_link_when_username_configured(env, monkeypatch):
+async def test_contact_owner_is_a_native_profile_button(env, monkeypatch):
+    """OWNER_ID configured → ✉ Contact Owner is a native user-profile button
+    that opens the owner's Telegram profile (no URL button)."""
     import config
-    monkeypatch.setattr(config, "OWNER_USERNAME", "@the_real_owner")
-    monkeypatch.setattr(config, "OWNER_ID", None)
+    monkeypatch.setattr(config, "OWNER_ID", env.owner_tg)
+    monkeypatch.setattr(config, "OWNER_USERNAME", "")
     register_pending(env, NEW_USER)
     ev = FakeCallbackEvent(b"sa:sub", sender_id=NEW_USER)
     await env.bot.trigger("CallbackQuery", ev)
     rows = ev.edits[-1][1]
-    urls = _url_buttons(rows)
-    assert urls and _url(urls[0]) == "https://t.me/the_real_owner"
+    profiles = _profile_buttons(rows)
+    assert profiles and getattr(profiles[0].type, "user_id") == env.owner_tg
+    assert not _url_buttons(rows)                       # no URL button at all
     assert "sa:contact" not in rows_to_data(rows)
+    assert _btn_style(profiles[0]) == "success"        # green: assistance
 
 
 @pytest.mark.asyncio
-async def test_owner_console_button_is_a_direct_chat_deep_link(env, monkeypatch):
-    """OWNER_ID configured → the customers' OWNER CONSOLE button opens the
-    owner's private Telegram chat (tg://user?id=…), never a dashboard."""
+async def test_owner_console_button_is_a_native_profile_button(env, monkeypatch):
+    """The customers' ♛ OWNER CONSOLE opens the owner's profile natively —
+    one copy, at the TOP of the main menu; no admin console for customers."""
     import config
     from assistant import menu
     monkeypatch.setattr(config, "OWNER_ID", env.owner_tg)
@@ -210,31 +239,60 @@ async def test_owner_console_button_is_a_direct_chat_deep_link(env, monkeypatch)
     await env.bot.trigger("NewMessage", ev)
     text, rows = ev.responses[0]
     data = rows_to_data(rows)
-    assert "own:menu" not in data                    # no administrative console
-    urls = {u for b in [b for row in rows for b in row] for u in [_url(b)] if u}
-    assert urls == {f"tg://user?id={env.owner_tg}"}, urls   # direct chat only
+    # no administrative console and no URL buttons for customers
+    assert "own:menu" not in data
+    assert not _url_buttons(rows)
+    # exactly ONE Contact Owner and ONE Owner Console, both profile buttons
+    labels = [(_btn_text(b), b) for row in rows for b in row]
+    contacts = [(t, b) for t, b in labels if t and "ᴄᴏɴᴛᴀᴄᴛ ᴏᴡɴᴇʀ" in t]
+    consoles = [(t, b) for t, b in labels if t and "ᴏᴡɴᴇʀ ᴄᴏɴsᴏʟᴇ" in t]
+    assert len(contacts) == 1 and len(consoles) == 1    # no duplicates
+    for _, b in contacts + consoles:
+        assert getattr(b.type, "user_id") == env.owner_tg   # the OWNER_ID profile
+        assert _btn_style(b) == "success"                    # green
+    # the contact pair is the FIRST row of the keyboard (the top)
+    first = [_btn_text(b) for b in rows[0]]
+    assert any("ᴄᴏɴᴛᴀᴄᴛ ᴏᴡɴᴇʀ" in t for t in first) and any("ᴏᴡɴᴇʀ ᴄᴏɴsᴏʟᴇ" in t for t in first)
 
 
 @pytest.mark.asyncio
-async def test_contact_owner_relays_request_when_no_deep_link(env, monkeypatch):
+async def test_contact_owner_username_resolved_to_profile_button(env, monkeypatch):
+    """OWNER_ID configured as @username → the shared account resolves the
+    numeric id; the button is still the native profile button."""
+    import config, core.client
+    monkeypatch.setattr(config, "OWNER_ID", "@the_real_owner")
+    monkeypatch.setattr(config, "OWNER_USERNAME", "")
+
+    class _Ent:
+        id = 424242
+    async def _get_entity(x):
+        return _Ent()
+    monkeypatch.setattr(core.client, "client",
+                        type("U", (), {"get_entity": staticmethod(_get_entity)})())
+    register_pending(env, NEW_USER)
+    ev = FakeCallbackEvent(b"sa:sub", sender_id=NEW_USER)
+    await env.bot.trigger("CallbackQuery", ev)
+    profiles = _profile_buttons(ev.edits[-1][1])
+    assert profiles and getattr(profiles[0].type, "user_id") == 424242
+    assert not _url_buttons(ev.edits[-1][1])
+
+
+@pytest.mark.asyncio
+async def test_contact_owner_relays_request_when_no_owner_configured(env, monkeypatch):
     import config
     monkeypatch.setattr(config, "OWNER_USERNAME", "")
-    monkeypatch.setattr(config, "OWNER_ID", env.owner_tg)
+    monkeypatch.setattr(config, "OWNER_ID", None)
     tid, _ = register_pending(env, NEW_USER)
+    ev = FakeCallbackEvent(b"sa:sub", sender_id=NEW_USER)
+    await env.bot.trigger("CallbackQuery", ev)
+    # graceful fallback: the in-bot relay button (still no URL button)
+    assert "sa:contact" in rows_to_data(ev.edits[-1][1])
+    assert not _url_buttons(ev.edits[-1][1])
+
     ev = FakeCallbackEvent(b"sa:contact", sender_id=NEW_USER)
     await env.bot.trigger("CallbackQuery", ev)
-    # the owner received the request through the Assistant Bot
-    sent = env.bot.sent_to(env.owner_tg)
-    assert sent and "Subscription request" in sent[0]["text"] and str(NEW_USER) in sent[0]["text"]
-    assert any("sent to the owner" in (a[0] or "") for a in ev.answers)
-    assert any(l["action"] == "subscription.requested" for l in store.get_audit_logs(tid))
-
-
-def _deep_link_fallback_when_no_owner_configured():
-    """When neither OWNER_ID nor OWNER_USERNAME is set the buttons fall back
-    to the in-bot relay (checked in the free-screen test through sa:contact)."""
-    from saas.dashboard_helpers import owner_chat_url
-    return owner_chat_url() is None
+    assert ev.answers                      # the relay explains the misconfiguration
+    assert not env.bot.sent_to(env.owner_tg)
 
 
 # ─── 4. plan selection: pending request + purchase instructions ────────────
@@ -272,9 +330,14 @@ async def test_plan_selection_shows_purchase_instructions_and_never_activates(en
     assert "You have selected:** 1 Month" in text
     assert "Price:** $4.29" in text
     assert "contact our developer" in text
-    # ✉ Contact Developer opens the owner's private chat; ◀ Back to Plans returns
-    urls = _url_buttons(rows)
-    assert urls and _url(urls[0]) == f"tg://user?id={env.owner_tg}"
+    # ✉ Contact Developer opens the owner's profile natively (green); ◀ Back
+    # to Plans returns (blue)
+    profiles = _profile_buttons(rows)
+    assert profiles and getattr(profiles[0].type, "user_id") == env.owner_tg
+    assert _btn_style(profiles[0]) == "success"
+    assert not _url_buttons(rows)
+    back = [b for row in rows for b in row if _btn_text(b) and "ʙᴀᴄᴋ ᴛᴏ ᴘʟᴀɴs" in _btn_text(b)]
+    assert back and _btn_style(back[0]) == "primary"
     assert "sa:plans" in rows_to_data(rows)
     # the request was recorded as PENDING — nothing was activated
     latest = store.latest_subscription(tid)
@@ -473,3 +536,100 @@ async def test_owner_revocation_stops_forwarding(env):
     env.auth.invalidate()
     ctx = await ctx_of(env, NEW_USER)
     assert routes_service.set_route_active(ctx, SRC, TGT, True) is False
+
+
+# ─── 6. UI corrections: PLAN label, colours, no duplicate buttons ──────────
+
+@pytest.mark.asyncio
+async def test_subscription_screen_plan_button_label(env):
+    """The subscription screen shows the compact USAGE | ◆ PLAN pair (two
+    columns, no overflow) and no MY ROUTES."""
+    ev = FakeCallbackEvent(b"sa:sub", sender_id=env.user_a)
+    await env.bot.trigger("CallbackQuery", ev)
+    rows = ev.edits[-1][1]
+    data = rows_to_data(rows)
+    assert "sa:usage" in data and "sa:plans" in data
+    row1 = rows[0]
+    assert len(row1) == 2                                  # two-column layout kept
+    labels = [_btn_text(b) for b in row1]
+    assert any(t and t.endswith("ᴘʟᴀɴ") for t in labels), labels    # ◆ PLAN fits
+    assert not any(t and "sᴜʙsᴄʀɪᴘᴛɪᴏɴ ᴘʟᴀɴs" in t for t in labels)  # old long label gone
+    assert "x10:routes:0" not in data
+
+
+@pytest.mark.asyncio
+async def test_button_colours_match_purpose(env):
+    """Coloured Telegram buttons: blue navigation, green positive/contact,
+    red destructive — consistently across screens."""
+    from saas.plan_catalog import ensure_catalog_plans
+    ensure_catalog_plans()
+    from core.typography import Button
+
+    # classifier sanity: same purpose → same colour everywhere
+    assert Button.infer_style("◄ Main Menu") == Button.PRIMARY
+    assert Button.infer_style("✉ Contact Owner") == Button.SUCCESS
+    assert Button.infer_style("▸ Approve — 1 Month") == Button.SUCCESS
+    assert Button.infer_style("⊘ Reject Request") == Button.DANGER
+    assert Button.infer_style("✘ Yes, delete") == Button.DANGER
+    assert Button.infer_style("▮▮ Pause") == Button.PRIMARY          # not destructive
+
+    # subscription screen: USAGE/PLAN blue, Main Menu blue
+    ev = FakeCallbackEvent(b"sa:sub", sender_id=env.user_a)
+    await env.bot.trigger("CallbackQuery", ev)
+    rows = ev.edits[-1][1]
+    usage = [b for row in rows for b in row if _btn_text(b) and "ᴜsᴀɢᴇ" in _btn_text(b)]
+    plan = [b for row in rows for b in row if _btn_text(b) and _btn_text(b).endswith("ᴘʟᴀɴ")]
+    main = [b for row in rows for b in row if _btn_text(b) and "ᴍᴀɪɴ ᴍᴇɴᴜ" in _btn_text(b)]
+    assert usage and _btn_style(usage[0]) == "primary"
+    assert plan and _btn_style(plan[0]) == "primary"
+    assert main and _btn_style(main[0]) == "primary"
+
+    # owner console tenant view: Approve green, Reject red, Assign green
+    tid, _ = register_pending(env, NEW_USER)
+    store_plan = store.get_plan_by_name("1 Month")
+    subscriptions.request_plan(tid, store_plan["id"], NEW_USER)
+    ev = FakeCallbackEvent(f"own:tenant:{tid}".encode(), sender_id=env.owner_tg)
+    await env.bot.trigger("CallbackQuery", ev)
+    rows = ev.edits[-1][1]
+    approve = [b for row in rows for b in row if _btn_text(b) and "ᴀᴘᴘʀᴏᴠᴇ" in _btn_text(b)]
+    reject = [b for row in rows for b in row if _btn_text(b) and "ʀᴇᴊᴇᴄᴛ" in _btn_text(b)]
+    assign = [b for row in rows for b in row if _btn_text(b) == "◈ 2 ᴍᴏɴᴛʜs"
+              or (_btn_text(b) and _btn_text(b).startswith("◈") and "ᴍᴏɴᴛʜ" in _btn_text(b))]
+    assert approve and _btn_style(approve[0]) == "success"
+    assert reject and _btn_style(reject[0]) == "danger"
+    assert assign and all(_btn_style(b) == "success" for b in assign)
+
+    # route hub: Delete Route red, the rest blue
+    assert db.add_forward_rule(SRC, TGT, tenant_id=tid)
+    env.auth.invalidate()
+    ev = FakeCallbackEvent(f"x10:rt:{SRC}:{TGT}".encode(), sender_id=NEW_USER)
+    await env.bot.trigger("CallbackQuery", ev)
+    rows = ev.edits[-1][1]
+    delete = [b for row in rows for b in row if _btn_text(b) and "ᴅᴇʟᴇᴛᴇ ʀᴏᴜᴛᴇ" in _btn_text(b)]
+    assert delete and _btn_style(delete[0]) == "danger"
+
+
+@pytest.mark.asyncio
+async def test_no_duplicate_contact_buttons_in_main_menu(env, monkeypatch):
+    """The /start keyboard carries the contact pair exactly ONCE (top row);
+    the bottom of the keyboard has no extra Contact/Owner buttons."""
+    import config
+    from assistant import menu
+    monkeypatch.setattr(config, "OWNER_ID", env.owner_tg)
+    monkeypatch.setattr(config, "OWNER_USERNAME", "")
+    register_pending(env, NEW_USER)
+    menu.register(env.bot)
+    ev = FakeBotMessage("/start", NEW_USER)
+    await env.bot.trigger("NewMessage", ev)
+    text, rows = ev.responses[0]
+    labels = [(_btn_text(b) or "") for row in rows for b in row]
+    assert sum("ᴄᴏɴᴛᴀᴄᴛ ᴏᴡɴᴇʀ" in t for t in labels) == 1
+    assert sum("ᴏᴡɴᴇʀ ᴄᴏɴsᴏʟᴇ" in t for t in labels) == 1
+    # the last row is a normal menu row, not a contact duplicate
+    last = [_btn_text(b) for b in rows[-1]]
+    assert not any("ᴄᴏɴᴛᴀᴄᴛ" in t or "ᴄᴏɴsᴏʟᴇ" in t for t in last), last
+    # all original menu buttons still present and functional
+    data = rows_to_data(rows)
+    for cb in ("x10:routes:0", "x10:rtadd", "sa:join", "sa:sub",
+               "sa:channels", "sa:usage", "sa:help", "menu:status"):
+        assert cb in data, cb

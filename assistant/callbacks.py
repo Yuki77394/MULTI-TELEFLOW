@@ -76,8 +76,9 @@ async def show_menu(event):
     else:
         from assistant.menu import saas_dashboard_text, saas_menu_buttons
         ctx = ctx_of_event(event)
-        await event.edit(saas_dashboard_text(ctx.platform_owner),
-                         buttons=saas_menu_buttons(ctx.platform_owner))
+        text = await saas_dashboard_text(ctx.platform_owner)
+        rows = await saas_menu_buttons(ctx.platform_owner)
+        await event.edit(text, buttons=rows)
 
 
 # per-callback context stash (set by process_callback before screens render)

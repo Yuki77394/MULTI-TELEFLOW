@@ -38,11 +38,12 @@ database schema, engine and every pre-existing feature are preserved.
 
 `assistant/menu.py`:
 
-* **Customers** get a `♛ OWNER CONSOLE` (and `✉ CONTACT OWNER`) **URL button**
-  that opens the owner's private Telegram chat directly — the
-  `tg://user?id=<OWNER_ID>` deep link, with an `https://t.me/<username>`
-  HTTPS fallback when OWNER_ID is not numeric but OWNER_USERNAME is set.
-  No internal dashboard, no admin controls, no other bot is opened.
+* **Customers** get a `♛ OWNER CONSOLE` (and `✉ CONTACT OWNER`) button —
+  ONE copy, at the TOP of the main menu — that opens the owner's Telegram
+  profile directly through the native user-profile button
+  (`InlineButtonTypeUserProfile`, built from OWNER_ID; a username is
+  resolved through the shared account). No internal dashboard, no admin
+  controls, no other bot, no URL button, no intermediate message.
 * **The platform owner** keeps the real `♛ Owner Console` (`own:menu`), and
   every `own:` callback re-validates the platform-owner role, so a customer
   can never trigger an administrative action.
@@ -84,7 +85,7 @@ defaults, configurable in the catalog. No payment processing is implemented.)
 the owner (customer, workspace, selected plan, price, duration) and renders
 the purchase screen with the **dynamically selected** plan and price:
 `◈ You have selected: <plan>` / `◇ Price: <price>` + instructions +
-`✉ CONTACT DEVELOPER` (owner deep link) + `◀ BACK TO PLANS`.
+`✉ CONTACT DEVELOPER` (native owner-profile button) + `◀ BACK TO PLANS`.
 Selecting a plan **never** activates a subscription.
 
 ## 6. Owner-side activation — `assistant/owner_dashboard.py`
@@ -121,7 +122,7 @@ Existing users, subscriptions, plans and routes are fully preserved.
 | `saas/subscriptions.py` | `request_plan`, `reject_request`, `start_trial` |
 | `saas/auth.py` | FREE-plan registration, `clear_rate_limits` |
 | `saas/store.py` | `SUB_REJECTED`, `update_plan`, catalog seeding in bootstrap |
-| `assistant/menu.py` | customer OWNER CONSOLE deep link; owner keeps `own:menu` |
+| `assistant/menu.py` | customer OWNER CONSOLE profile button (top row); owner keeps `own:menu` |
 | `assistant/saas_dashboard.py` | `sa:plans` / `sa:plan:<id>` actions, owner-request notification |
 | `assistant/owner_dashboard.py` | requests view, approve/reject, per-plan durations, trial fix |
 | `assistant/callbacks.py` | Status screen shows the real subscription state |
@@ -135,6 +136,6 @@ Existing users, subscriptions, plans and routes are fully preserved.
 `pytest tests/` — **336 passed, 2 skipped** (baseline before the overhaul:
 318 passed, 2 skipped), covering: FREE default, plan screens and prices,
 purchase flow (dynamic plan/price, pending request, owner notification, no
-auto-activation), owner approve/reject/assign/trial durations, deep links,
+auto-activation), owner approve/reject/assign/trial durations, native profile buttons,
 all five display states, expiry behavior, tenant isolation, and the full
 forwarding/engine regression suite on both SQLite and MongoDB backends.

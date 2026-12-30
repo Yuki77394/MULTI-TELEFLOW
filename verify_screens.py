@@ -69,15 +69,39 @@ core.client.bot_client = bot
 core.client.client = FakeClient()
 
 
+STYLE_MARK = {"success": "●GREEN", "danger": "●RED", "primary": "●BLUE"}
+
+
+def btn_style(b):
+    st = getattr(b, "style", None)
+    if st is None:
+        return None
+    if getattr(st, "bg_success", None):
+        return "success"
+    if getattr(st, "bg_danger", None):
+        return "danger"
+    if getattr(st, "bg_primary", None):
+        return "primary"
+    return None
+
+
 def describe(rows):
     out = []
     for row in rows:
         cells = []
         for b in row:
             txt = getattr(b, "text", None) or getattr(getattr(b, "type", None), "text", "")
-            url = getattr(b, "url", None) or getattr(getattr(b, "type", None), "url", None)
             d = button_data(b)
-            cells.append(f"{txt}" + (f" → OPEN {url}" if url else (f" [{d}]" if d else "")))
+            t = getattr(b, "type", None)
+            uid = getattr(t, "user_id", None)
+            tag = ""
+            if uid is not None:
+                tag = f" → PROFILE {uid}"
+            elif d:
+                tag = f" [{d}]"
+            style = btn_style(b)
+            mark = f" {STYLE_MARK[style]}" if style in STYLE_MARK else ""
+            cells.append(f"{txt}{tag}{mark}")
         out.append("  │ " + " │ ".join(cells))
     return "\n".join(out)
 

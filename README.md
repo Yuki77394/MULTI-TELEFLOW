@@ -25,9 +25,10 @@ data is strictly isolated.**
 * **Owner console** — ♛ all customers, pending plan requests (✉ Requests),
   per-customer subscription management (approve / reject / renew / trial /
   assign / suspend / cancel), all routes, user blocking, audit trail, system
-  status. Ordinary customers can never reach it — their ♛ OWNER CONSOLE
-  button opens a direct private chat with the owner instead
-  (`tg://user?id=OWNER_ID`, `https://t.me/…` fallback).
+  status. Ordinary customers can never reach it — their ♛ OWNER CONSOLE and
+  ✉ CONTACT OWNER buttons (one copy, top of the main menu) are NATIVE
+  Telegram user-profile buttons that open the owner's profile directly
+  from OWNER_ID (no URL button, no intermediate message).
 * **Subscriptions & plans** — registering grants **nothing**: every new
   customer starts on the **Free plan** and cannot create routes until the
   owner activates a subscription. Customers choose one of the six centrally
